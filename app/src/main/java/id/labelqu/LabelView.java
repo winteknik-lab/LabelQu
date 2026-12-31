@@ -18,6 +18,7 @@ public class LabelView extends View {
         String type, data;
         int x = 16, y = 16, w, h;
         Bitmap image;
+        boolean locked; // halaman dokumen: tidak bisa dipilih atau digeser
         int fade; // watermark: 0 = penuh, 1 = sedang, 2 = tipis
         Item(String type, String data, int w, int h) {
             this.type = type; this.data = data; this.w = w; this.h = h;
@@ -27,8 +28,11 @@ public class LabelView extends View {
     final List<Item> items = new ArrayList<>();
     Item selected;
     int widthMm = 100, heightMm = 120;
-    private float scale = 1, lastX, lastY;
+    private float scale = 1, offset, lastX, lastY;
     private boolean resizing;
+    float heightFraction = 0.45f;
+
+    void clear() { items.clear(); selected = null; requestLayout(); invalidate(); }
 
     public LabelView(Context c) { super(c); }
 
@@ -41,12 +45,14 @@ public class LabelView extends View {
         int w = MeasureSpec.getSize(ws);
         scale = w / (float) dotsW();
         int h = Math.round(dotsH() * scale);
-        int max = getResources().getDisplayMetrics().heightPixels / 2;
+        int max = Math.round(getResources().getDisplayMetrics().heightPixels * heightFraction);
         if (h > max) { h = max; scale = h / (float) dotsH(); }
+        offset = (w - dotsW() * scale) / 2;
         setMeasuredDimension(w, h);
     }
 
     @Override protected void onDraw(Canvas c) {
+        c.translate(offset, 0);
         c.scale(scale, scale);
         Paint p = new Paint();
         p.setColor(Color.WHITE);
@@ -139,14 +145,14 @@ public class LabelView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
-        float x = e.getX() / scale, y = e.getY() / scale;
+        float x = (e.getX() - offset) / scale, y = e.getY() / scale;
         if (e.getAction() == MotionEvent.ACTION_DOWN) {
             resizing = selected != null
                     && Math.hypot(x - selected.x - selected.w, y - selected.y - selected.h) < 40 / scale;
             if (!resizing) {
                 selected = null;
                 for (Item i : items)
-                    if (x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h) selected = i;
+                    if (!i.locked && x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h) selected = i;
             }
             getParent().requestDisallowInterceptTouchEvent(selected != null);
         } else if (e.getAction() == MotionEvent.ACTION_MOVE && selected != null) {

@@ -5,28 +5,42 @@ import android.app.*;
 import android.bluetooth.*;
 import android.content.*;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.pdf.PdfRenderer;
 import android.hardware.usb.*;
 import android.net.Uri;
 import android.os.*;
+import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.util.Base64;
-import android.view.View;
+import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
-import java.util.function.UnaryOperator;
 
 public class MainActivity extends Activity {
     private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
-    private LabelView label;
+    private static final int ACCENT = 0xFF0F766E, SOFT = 0xFFE6F2F0, BG = 0xFFF4F6F6;
+    private static final int HOME = 0, EDITOR = 1, DOC = 2, PRINT = 3, TEMPLATES = 4, MINE = 5;
+
+    private int screen = HOME, backTo = HOME;
+    private LabelView editor, doc, active;
     private byte[] pendingJob;
-    // PDF aktif: setiap halaman dicetak dengan posisi dan suntingan yang sama.
-    private Uri pdfUri;
-    private LabelView.Item pdfItem;
-    private int pdfPages;
-    private final List<UnaryOperator<Bitmap>> pdfEdits = new ArrayList<>();
+
+    // Dokumen yang sedang dicetak (PDF atau gambar)
+    private Uri docUri;
+    private String docName = "";
+    private boolean docPdf;
+    private int docPages = 1, rotation = 0, cropMode = 0; // 0 tidak, 1 otomatis, 2 manual
+    private RectF cropBox = new RectF(0, 0, 1, 1);
+    private Bitmap raw; // halaman pertama sebelum disunting
+    private LabelView.Item docItem;
+
+    // Pengaturan cetak
+    private int previewPage, copies = 1;
+    private boolean bluetooth;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) {
@@ -39,39 +53,30 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        label = new LabelView(this);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(24, 24, 24, 24);
-        root.addView(label);
-        section(root, "Resi & gambar");
-        row(root, button("Cetak PDF", v -> pick("application/pdf", 2)),
-                  button("+ Gambar", v -> pick("image/*", 1)),
-                  button("Watermark", v -> watermarks()));
-        row(root, button("✂ Crop", v -> crop()),
-                  button("Potong otomatis", v -> edit(MainActivity::trim)),
-                  button("Putar 90°", v -> edit(MainActivity::rotate)));
-        section(root, "Buat label");
-        row(root, button("+ Teks", v -> ask("Isi teks", "Teks", t -> add("TEXT", t, 100, 32))),
-                  button("+ Barcode", v -> chooseBarcode()),
-                  button("+ QR", v -> ask("Isi QR", "", t -> add("QR_CODE", t, 160, 160))));
-        row(root, button("Hapus", v -> { label.items.remove(label.selected); label.selected = null; label.invalidate(); }),
-                  button("Simpan", v -> ask("Nama template", "", this::save)),
-                  button("Buka", v -> open()));
-        row(root, button("Edit isi", v -> editSelected()));
-        section(root, "Cetak");
-        row(root, button("Ukuran label", v -> askSize()),
-                  button("Kejelasan", v -> askThreshold()),
-                  button("Jenis kertas", v -> askPaper()));
-        row(root, button("Cetak USB (OTG)", v -> askCopies(this::printUsb)),
-                  button("Bluetooth", v -> askCopies(this::printBluetooth)));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
-
+        if (getActionBar() != null) getActionBar().hide();
+        getWindow().setStatusBarColor(ACCENT);
+        editor = new LabelView(this);
+        doc = new LabelView(this);
+        doc.heightFraction = 0.42f;
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(usbReceiver, filter);
+        showHome();
+        handleShared(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleShared(intent);
+        if (screen == HOME) showHome(); // perbarui status printer
+    }
+
+    /** PDF yang dibuka atau dibagikan dari aplikasi lain. */
+    private void handleShared(Intent i) {
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(i.getAction())) uri = i.getData();
+        else if (Intent.ACTION_SEND.equals(i.getAction())) uri = i.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (uri != null) openDocument(uri, true);
     }
 
     @Override protected void onDestroy() {
@@ -79,159 +84,440 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    // ---------- Editor ----------
+    @Override public void onBackPressed() {
+        if (screen == PRINT) { if (backTo == DOC) showDoc(); else showEditor(); }
+        else if (screen != HOME) showHome();
+        else super.onBackPressed();
+    }
+
+    // ================= Beranda =================
+
+    private void showHome() {
+        screen = HOME;
+        LinearLayout page = column();
+
+        LinearLayout header = new LinearLayout(this);
+        header.setPadding(dp(20), dp(20), dp(20), dp(20));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(ACCENT);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_logo);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView title = text("LabelQu", 24, Color.WHITE, true);
+        title.setPadding(dp(12), 0, 0, 0);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(text(usbPrinter() != null ? "🖨 USB siap" : "🖨 USB ✕", 14, Color.WHITE, true));
+        page.addView(header);
+
+        LinearLayout body = column();
+        body.setPadding(dp(8), dp(8), dp(8), dp(8));
+        row(body, tile("🏷", "Templat baru", v -> { editor.clear(); showEditor(); }),
+                  tile("⚡", "Label cepat", v -> quickLabel()),
+                  tile("📄", "Cetak PDF", v -> pick("application/pdf", 2)),
+                  tile("🖼", "Cetak gambar", v -> pick("image/*", 1)));
+
+        TextView recent = text("Baru dibuka", 18, Color.BLACK, true);
+        recent.setPadding(dp(8), dp(20), 0, dp(8));
+        body.addView(recent);
+        List<String[]> list = recents();
+        if (list.isEmpty()) body.addView(text("   Belum ada berkas.", 14, Color.GRAY, false));
+        for (String[] r : list) {
+            TextView item = text("📄  " + r[1], 15, Color.BLACK, false);
+            item.setPadding(dp(16), dp(14), dp(16), dp(14));
+            item.setBackground(round(Color.WHITE, 12));
+            item.setOnClickListener(v -> openDocument(Uri.parse(r[0]), true));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            body.addView(item, lp);
+        }
+        finishTab(page, body);
+    }
+
+    private void showTemplates() {
+        screen = TEMPLATES;
+        LinearLayout page = column();
+        page.addView(bar("Templat", null));
+        LinearLayout body = column();
+        body.setPadding(dp(12), dp(12), dp(12), dp(12));
+        SharedPreferences prefs = getSharedPreferences("templates", 0);
+        String[] names = prefs.getAll().keySet().toArray(new String[0]);
+        Arrays.sort(names);
+        if (names.length == 0) body.addView(text("Belum ada templat. Buat lewat Templat baru, lalu Simpan.", 15, Color.GRAY, false));
+        for (String name : names) {
+            Button b = button(name, v -> {
+                try { editor.load(prefs.getString(name, "")); showEditor(); }
+                catch (Exception e) { toast("Templat rusak"); }
+            });
+            b.setOnLongClickListener(v -> {
+                confirm("Hapus templat " + name + "?", () -> { prefs.edit().remove(name).apply(); showTemplates(); });
+                return true;
+            });
+            body.addView(b);
+        }
+        finishTab(page, body);
+    }
+
+    private void showMine() {
+        screen = MINE;
+        LinearLayout page = column();
+        page.addView(bar("Milikku", null));
+        LinearLayout body = column();
+        body.setPadding(dp(12), dp(12), dp(12), dp(12));
+        body.addView(button("Tanda Air Saya", v -> watermarks()));
+        body.addView(button("Hapus riwayat berkas", v -> {
+            getSharedPreferences("recent", 0).edit().clear().apply();
+            toast("Riwayat dihapus");
+        }));
+        finishTab(page, body);
+    }
+
+    private void finishTab(LinearLayout page, LinearLayout body) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout nav = new LinearLayout(this);
+        nav.setBackgroundColor(Color.WHITE);
+        String[] labels = {"🏠\nRumah", "📋\nTemplat", "👤\nMilikku"};
+        Runnable[] go = {this::showHome, this::showTemplates, this::showMine};
+        int[] ids = {HOME, TEMPLATES, MINE};
+        for (int n = 0; n < 3; n++) {
+            Runnable action = go[n];
+            TextView t = text(labels[n], 13, ids[n] == screen ? ACCENT : Color.DKGRAY, ids[n] == screen);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(8), 0, dp(8));
+            t.setOnClickListener(v -> action.run());
+            nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        page.addView(nav);
+        setContentView(page);
+    }
+
+    // ================= Editor label =================
+
+    private void quickLabel() {
+        ask("Teks label", "", s -> {
+            if (s.isEmpty()) return;
+            editor.clear();
+            LabelView.Item i = new LabelView.Item("TEXT", s, 100, 80);
+            i.y = editor.dotsH() / 2 - 40;
+            editor.add(i);
+            showEditor();
+        });
+    }
+
+    private void showEditor() {
+        screen = EDITOR;
+        active = editor;
+        LinearLayout page = column();
+        page.addView(bar("Edit label", this::showHome));
+        detach(editor);
+        page.addView(editor);
+        LinearLayout tools = column();
+        tools.setPadding(dp(8), dp(8), dp(8), dp(8));
+        row(tools, button("+ Teks", v -> ask("Isi teks", "Teks", s -> add("TEXT", s, 100, 48))),
+                   button("+ Barcode", v -> chooseBarcode()),
+                   button("+ QR", v -> ask("Isi QR", "", s -> add("QR_CODE", s, 240, 240))));
+        row(tools, button("+ Gambar", v -> pick("image/*", 4)),
+                   button("Tanda air", v -> watermarks()),
+                   button("✂ Crop", v -> cropSelected()));
+        row(tools, button("Edit isi", v -> editSelected()),
+                   button("Putar", v -> rotateSelected()),
+                   button("Hapus", v -> removeSelected()));
+        row(tools, button("Ukuran label", v -> askSize()),
+                   button("Simpan", v -> ask("Nama templat", "", this::save)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(tools);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(primary("Selanjutnya", v -> {
+            if (editor.items.isEmpty()) toast("Label masih kosong");
+            else showPrint(EDITOR);
+        }));
+        setContentView(page);
+    }
 
     private void add(String type, String data, int w, int h) {
-        if (!data.isEmpty()) label.add(new LabelView.Item(type, data, w, h));
+        if (!data.isEmpty()) editor.add(new LabelView.Item(type, data, w, h));
     }
 
     private void chooseBarcode() {
         String[] types = {"CODE_128", "EAN_13", "CODE_39", "UPC_A"};
         new AlertDialog.Builder(this).setTitle("Jenis barcode").setItems(types, (d, n) ->
-                ask("Data " + types[n], "", s -> add(types[n], s, label.dotsW() - 32, 80))).show();
+                ask("Data " + types[n], "", s -> add(types[n], s, editor.dotsW() - 64, 100))).show();
     }
 
     private void editSelected() {
-        LabelView.Item i = label.selected;
-        if (i == null || i.type.equals("IMAGE")) { toast("Pilih teks atau kode dulu"); return; }
-        ask("Ubah isi", i.data, s -> { if (!s.isEmpty()) i.data = s; label.invalidate(); });
+        LabelView.Item i = editor.selected;
+        if (i == null || i.image != null) { toast("Pilih teks atau kode dulu"); return; }
+        ask("Ubah isi", i.data, s -> { if (!s.isEmpty()) i.data = s; editor.invalidate(); });
     }
 
-    private void askSize() {
-        String[] options = {"100 x 120 mm", "100 x 100 mm", "100 x 150 mm", "50 x 30 mm", "Ukuran lain"};
-        int[][] sizes = {{100, 120}, {100, 100}, {100, 150}, {50, 30}};
-        new AlertDialog.Builder(this).setTitle("Ukuran label").setItems(options, (d, n) -> {
-            if (n < sizes.length) setSize(sizes[n][0], sizes[n][1]);
-            else ask("Lebar x tinggi (mm)", label.widthMm + "x" + label.heightMm, s -> {
-                try {
-                    String[] p = s.toLowerCase(Locale.ROOT).split("x");
-                    setSize(Integer.parseInt(p[0].trim()), Integer.parseInt(p[1].trim()));
-                } catch (RuntimeException e) { toast("Contoh: 50x30"); }
+    private void removeSelected() {
+        if (active.selected == null) { toast("Ketuk elemen yang mau dihapus"); return; }
+        active.items.remove(active.selected);
+        active.selected = null;
+        active.invalidate();
+    }
+
+    private void rotateSelected() {
+        LabelView.Item i = editor.selected;
+        if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
+        setImage(i, rotate(i.image, 90));
+        int w = i.w;
+        i.w = i.h;
+        i.h = w;
+        editor.invalidate();
+    }
+
+    private void cropSelected() {
+        LabelView.Item i = editor.selected;
+        if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
+        cropDialog(i.image, box -> {
+            float dotsPerPixel = i.w / (float) i.image.getWidth();
+            setImage(i, cut(i.image, box));
+            i.w = Math.max(1, Math.round(i.image.getWidth() * dotsPerPixel));
+            i.h = Math.max(1, Math.round(i.image.getHeight() * dotsPerPixel));
+            editor.invalidate();
+        });
+    }
+
+    private void save(String name) {
+        if (name.isEmpty()) return;
+        try {
+            getSharedPreferences("templates", 0).edit().putString(name, editor.toJson()).apply();
+            toast("Tersimpan");
+        } catch (Exception e) { toast(e.getMessage()); }
+    }
+
+    // ================= Cetak PDF / gambar =================
+
+    private void openDocument(Uri uri, boolean maybePdf) {
+        try {
+            String type = getContentResolver().getType(uri);
+            String name = displayName(uri);
+            boolean pdf = "application/pdf".equals(type) || name.toLowerCase(Locale.ROOT).endsWith(".pdf")
+                    || (type == null && maybePdf);
+            int pages = pdf ? pageCount(uri) : 1;
+            Bitmap first = pdf ? pdfPage(uri, 0) : scaleDown(readImage(uri), 1600);
+            docUri = uri;
+            docPdf = pdf;
+            docName = name;
+            docPages = pages;
+            raw = first;
+            rotation = 0;
+            cropMode = 0;
+            doc.items.remove(docItem); // tanda air tetap dipakai untuk berkas berikutnya
+            docItem = new LabelView.Item("IMAGE", "", 1, 1);
+            docItem.locked = true;
+            doc.items.add(0, docItem);
+            doc.selected = null;
+            applyEdits();
+            remember(uri, name);
+            showDoc();
+        } catch (Exception e) { toast("Gagal membuka berkas: " + e.getMessage()); }
+    }
+
+    private Bitmap transform(Bitmap b) {
+        if (rotation != 0) b = rotate(b, rotation);
+        if (cropMode == 1) b = trim(b);
+        else if (cropMode == 2) b = cut(b, cropBox);
+        return b;
+    }
+
+    private void applyEdits() {
+        docItem.image = transform(raw);
+        fit(doc, docItem);
+        doc.invalidate();
+    }
+
+    private static void fit(LabelView view, LabelView.Item i) {
+        float f = Math.min(view.dotsW() / (float) i.image.getWidth(), view.dotsH() / (float) i.image.getHeight());
+        i.w = Math.max(1, Math.round(i.image.getWidth() * f));
+        i.h = Math.max(1, Math.round(i.image.getHeight() * f));
+        i.x = (view.dotsW() - i.w) / 2;
+        i.y = 0;
+    }
+
+    private void showDoc() {
+        screen = DOC;
+        active = doc;
+        LinearLayout page = column();
+        page.addView(bar((docPdf ? "Cetak PDF" : "Cetak gambar") + "\n" + docName, this::showHome));
+        detach(doc);
+        page.addView(doc);
+
+        LinearLayout body = column();
+        body.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+        String[] sizes = {"100x120", "100x100", "100x150", "78x100", "Lain"};
+        int[][] mm = {{100, 120}, {100, 100}, {100, 150}, {78, 100}};
+        int current = sizes.length - 1;
+        for (int n = 0; n < mm.length; n++)
+            if (mm[n][0] == doc.widthMm && mm[n][1] == doc.heightMm) current = n;
+        body.addView(heading("Ukuran kertas (mm): " + doc.widthMm + " x " + doc.heightMm));
+        body.addView(segment(sizes, current, n -> {
+            if (n < mm.length) setSize(mm[n][0], mm[n][1]); else askSize();
+        }));
+
+        body.addView(heading("Potong"));
+        body.addView(segment(new String[]{"Tidak", "Otomatis", "✂ Manual"}, cropMode, n -> {
+            if (n < 2) { cropMode = n; applyEdits(); showDoc(); }
+            else cropDialog(rotation != 0 ? rotate(raw, rotation) : raw, box -> {
+                cropBox = box;
+                cropMode = 2;
+                applyEdits();
+                showDoc();
             });
-        }).show();
+        }));
+
+        body.addView(heading("Memutar"));
+        body.addView(segment(new String[]{"0°", "90°", "180°", "270°"}, rotation / 90, n -> {
+            rotation = n * 90;
+            if (cropMode == 2) cropMode = 0;
+            applyEdits();
+            showDoc();
+        }));
+
+        int threshold = settings().getInt("threshold", 180);
+        TextView value = heading("Kejelasan: " + threshold);
+        body.addView(value);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(254);
+        bar.setProgress(threshold);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                value.setText("Kejelasan: " + Math.max(1, p));
+                settings().edit().putInt("threshold", Math.max(1, p)).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        body.addView(bar);
+
+        body.addView(heading("Tanda Air (seret untuk memindah, tarik titik biru untuk ukuran)"));
+        row(body, button("+ Tambah", v -> watermarks()), button("Hapus", v -> removeSelected()));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(primary("Selanjutnya", v -> showPrint(DOC)));
+        setContentView(page);
     }
 
     private void setSize(int w, int h) {
         if (w < 10 || w > 104 || h < 10 || h > 300) { toast("Lebar 10-104, tinggi 10-300"); return; }
-        label.widthMm = w;
-        label.heightMm = h;
-        if (pdfItem != null) fit(pdfItem);
-        label.requestLayout();
-        label.invalidate();
+        active.widthMm = w;
+        active.heightMm = h;
+        if (active == doc && docItem != null) fit(doc, docItem);
+        active.requestLayout();
+        active.invalidate();
+        if (screen == DOC) showDoc();
     }
 
-    private void fit(LabelView.Item i) {
-        float f = Math.min(label.dotsW() / (float) i.image.getWidth(), label.dotsH() / (float) i.image.getHeight());
-        i.w = Math.max(1, Math.round(i.image.getWidth() * f));
-        i.h = Math.max(1, Math.round(i.image.getHeight() * f));
-        i.x = (label.dotsW() - i.w) / 2;
-        i.y = 0;
+    private void askSize() {
+        ask("Lebar x tinggi (mm)", active.widthMm + "x" + active.heightMm, s -> {
+            try {
+                String[] p = s.toLowerCase(Locale.ROOT).split("x");
+                setSize(Integer.parseInt(p[0].trim()), Integer.parseInt(p[1].trim()));
+            } catch (RuntimeException e) { toast("Contoh: 100x120"); }
+        });
     }
 
-    private void askThreshold() {
-        SharedPreferences prefs = getSharedPreferences("print", 0);
-        SeekBar bar = new SeekBar(this);
-        bar.setMax(254);
-        bar.setProgress(prefs.getInt("threshold", 180));
-        bar.setPadding(48, 32, 48, 32);
-        new AlertDialog.Builder(this).setTitle("Kejelasan (geser kanan = lebih tebal)").setView(bar)
-                .setPositiveButton("OK", (d, w) ->
-                        prefs.edit().putInt("threshold", Math.max(1, bar.getProgress())).apply())
-                .setNegativeButton("Batal", null).show();
-    }
+    // ================= Pengaturan cetak =================
 
-    private void askPaper() {
-        SharedPreferences prefs = getSharedPreferences("print", 0);
-        new AlertDialog.Builder(this).setTitle("Jenis kertas")
-                .setSingleChoiceItems(new String[]{"Gap", "Black mark", "Kontinu"}, prefs.getInt("paper", 0),
-                        (d, n) -> { prefs.edit().putInt("paper", n).apply(); d.dismiss(); }).show();
-    }
+    private void showPrint(int from) {
+        if (screen != PRINT) previewPage = 0;
+        backTo = from;
+        screen = PRINT;
+        LabelView view = from == DOC ? doc : editor;
+        view.selected = null;
+        int pages = from == DOC ? docPages : 1;
 
-    // ---------- Gambar: crop, putar, potong otomatis ----------
+        LinearLayout page = column();
+        page.addView(bar("Pengaturan cetak\n" + view.widthMm + " x " + view.heightMm + " mm",
+                () -> onBackPressed()));
+        LinearLayout body = column();
+        body.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-    private void edit(UnaryOperator<Bitmap> op) {
-        LabelView.Item i = label.selected;
-        if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
-        int oldW = i.image.getWidth();
-        float dotsPerPixel = i.w / (float) oldW;
-        setImage(i, op.apply(i.image));
-        if (i == pdfItem) { pdfEdits.add(op); fit(i); }
-        else {
-            i.w = Math.max(1, Math.round(i.image.getWidth() * dotsPerPixel));
-            i.h = Math.max(1, Math.round(i.image.getHeight() * dotsPerPixel));
-            if (i.w > label.dotsW() || i.h > label.dotsH()) fit(i);
+        ImageView preview = new ImageView(this);
+        preview.setAdjustViewBounds(true);
+        preview.setMaxHeight(getResources().getDisplayMetrics().heightPixels * 2 / 5);
+        preview.setBackgroundColor(Color.WHITE);
+        try {
+            preview.setImageBitmap(from == DOC ? doc.render(docItem, pageItem(previewPage)) : view.render());
+        } catch (IOException e) { toast("Halaman gagal dibuka"); }
+        body.addView(preview);
+
+        if (pages > 1) {
+            TextView number = text((previewPage + 1) + " / " + pages, 16, Color.BLACK, false);
+            number.setGravity(Gravity.CENTER);
+            row(body, button("‹", v -> { if (previewPage > 0) { previewPage--; showPrint(from); } }),
+                      number,
+                      button("›", v -> { if (previewPage < pages - 1) { previewPage++; showPrint(from); } }));
         }
-        label.invalidate();
+
+        body.addView(heading("Peralatan (TSPL): " + (bluetooth ? "Bluetooth"
+                : usbPrinter() != null ? "USB terhubung" : "USB tidak terhubung")));
+        body.addView(segment(new String[]{"Kabel USB OTG", "Bluetooth"}, bluetooth ? 1 : 0,
+                n -> { bluetooth = n == 1; showPrint(from); }));
+
+        body.addView(heading("Jumlah salinan"));
+        TextView count = text(String.valueOf(copies), 20, Color.BLACK, true);
+        count.setGravity(Gravity.CENTER);
+        row(body, button("−", v -> { copies = Math.max(1, copies - 1); count.setText(String.valueOf(copies)); }),
+                  count,
+                  button("+", v -> { copies = Math.min(999, copies + 1); count.setText(String.valueOf(copies)); }));
+
+        body.addView(heading("Jenis kertas"));
+        body.addView(segment(new String[]{"Gap", "Black", "Conti"}, settings().getInt("paper", 0), n -> {
+            settings().edit().putInt("paper", n).apply();
+            showPrint(from);
+        }));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(primary("Mulai mencetak", v -> startPrint(view, pages)));
+        setContentView(page);
     }
 
-    private void crop() {
-        // Tanpa pilihan, crop langsung berlaku untuk PDF yang sedang dibuka.
-        if (label.selected == null && pdfItem != null && label.items.contains(pdfItem)) label.selected = pdfItem;
-        LabelView.Item i = label.selected;
-        if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
-        CropView view = new CropView(this, i.image);
-        new AlertDialog.Builder(this).setTitle("Geser sudut atau sisi kotak").setView(view)
-                .setPositiveButton("Potong", (d, w) -> {
-                    Rect r = view.selection();
-                    // Disimpan sebagai pecahan agar berlaku untuk semua halaman PDF.
-                    float iw = i.image.getWidth(), ih = i.image.getHeight();
-                    float l = r.left / iw, t = r.top / ih, cw = r.width() / iw, ch = r.height() / ih;
-                    edit(b -> {
-                        int x = Math.min(b.getWidth() - 1, Math.round(l * b.getWidth()));
-                        int y = Math.min(b.getHeight() - 1, Math.round(t * b.getHeight()));
-                        return Bitmap.createBitmap(b, x, y,
-                                Math.max(1, Math.min(b.getWidth() - x, Math.round(cw * b.getWidth()))),
-                                Math.max(1, Math.min(b.getHeight() - y, Math.round(ch * b.getHeight()))));
-                    });
-                })
-                .setNegativeButton("Batal", null).show();
+    private LabelView.Item pageItem(int page) throws IOException {
+        if (page == 0) return docItem;
+        LabelView.Item i = new LabelView.Item("IMAGE", "", 1, 1);
+        i.image = transform(pdfPage(docUri, page));
+        fit(doc, i);
+        return i;
     }
 
-    private static Bitmap rotate(Bitmap b) {
-        Matrix m = new Matrix();
-        m.postRotate(90);
-        return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
-    }
-
-    /** Membuang tepi putih di sekeliling resi. */
-    private static Bitmap trim(Bitmap b) {
-        int w = b.getWidth(), h = b.getHeight();
-        int left = w, top = h, right = -1, bottom = -1;
-        int[] row = new int[w];
-        for (int y = 0; y < h; y++) {
-            b.getPixels(row, 0, w, 0, y, w, 1);
-            for (int x = 0; x < w; x++)
-                if (Tspl.isDark(row[x], 230)) {
-                    left = Math.min(left, x);
-                    right = Math.max(right, x);
-                    top = Math.min(top, y);
-                    bottom = y;
+    private void startPrint(LabelView view, int pages) {
+        int paper = settings().getInt("paper", 0), threshold = settings().getInt("threshold", 180);
+        boolean isDoc = view == doc;
+        int n = copies;
+        toast("Menyiapkan " + pages + " halaman...");
+        new Thread(() -> {
+            try {
+                ByteArrayOutputStream job = new ByteArrayOutputStream();
+                for (int p = 0; p < pages; p++) {
+                    Bitmap b = isDoc ? doc.render(docItem, pageItem(p)) : view.render();
+                    int w = b.getWidth(), h = b.getHeight();
+                    int[] px = new int[w * h];
+                    b.getPixels(px, 0, w, 0, 0, w, h);
+                    job.write(Tspl.job(px, w, h, view.widthMm, view.heightMm, paper, 8, n, threshold));
                 }
-        }
-        if (right < 0) return b;
-        return Bitmap.createBitmap(b, left, top, right - left + 1, bottom - top + 1);
+                runOnUiThread(() -> {
+                    if (bluetooth) printBluetooth(job.toByteArray()); else printUsb(job.toByteArray());
+                });
+            } catch (Exception | OutOfMemoryError e) { toast("Gagal menyiapkan: " + e.getMessage()); }
+        }).start();
     }
 
-    private static void setImage(LabelView.Item i, Bitmap b) {
-        i.data = encodePng(b);
-        i.image = b;
-    }
-
-    private static String encodePng(Bitmap b) {
-        ByteArrayOutputStream png = new ByteArrayOutputStream();
-        b.compress(Bitmap.CompressFormat.PNG, 100, png);
-        return Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP);
-    }
-
-    // ---------- Watermark gambar ----------
+    // ================= Tanda air gambar =================
 
     private void watermarks() {
         SharedPreferences prefs = getSharedPreferences("watermarks", 0);
         String[] keys = prefs.getAll().keySet().toArray(new String[0]);
         Arrays.sort(keys);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(32, 16, 32, 16);
+        LinearLayout box = column();
+        box.setPadding(dp(16), dp(8), dp(16), dp(8));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Tanda Air Saya").setView(scroll)
@@ -245,59 +531,35 @@ public class MainActivity extends Activity {
             ImageView preview = new ImageView(this);
             preview.setImageBitmap(b);
             preview.setAdjustViewBounds(true);
-            preview.setMaxHeight(240);
-            preview.setOnClickListener(v -> { dialog.dismiss(); chooseFade(b, data); });
+            preview.setMaxHeight(dp(90));
+            preview.setPadding(0, dp(8), 0, dp(8));
+            preview.setOnClickListener(v -> { dialog.dismiss(); placeWatermark(b, data); });
             preview.setOnLongClickListener(v -> {
-                new AlertDialog.Builder(this).setTitle("Hapus watermark ini?")
-                        .setPositiveButton("Hapus", (d, w) -> { prefs.edit().remove(key).apply(); dialog.dismiss(); })
-                        .setNegativeButton("Batal", null).show();
+                confirm("Hapus tanda air ini?", () -> { prefs.edit().remove(key).apply(); dialog.dismiss(); });
                 return true;
             });
             box.addView(preview, new LinearLayout.LayoutParams(-1, -2));
         }
-        TextView help = new TextView(this);
-        help.setText(box.getChildCount() == 0 ? "Belum ada. Tekan + Gambar baru."
-                : "Ketuk untuk memakai, tahan untuk menghapus.");
-        box.addView(help);
+        box.addView(text(box.getChildCount() == 0 ? "Belum ada. Tekan + Gambar baru."
+                : "Ketuk untuk memakai, tahan untuk menghapus.", 13, Color.GRAY, false));
         dialog.show();
     }
 
-    private void chooseFade(Bitmap b, String data) {
-        new AlertDialog.Builder(this).setTitle("Ketebalan")
-                .setItems(new String[]{"Penuh", "Sedang", "Tipis"}, (d, n) -> {
-                    int w = Math.round(label.dotsW() * 0.7f);
-                    int h = Math.max(1, Math.round(w * b.getHeight() / (float) b.getWidth()));
-                    if (h > label.dotsH() / 3) {
-                        h = label.dotsH() / 3;
-                        w = Math.max(1, Math.round(h * b.getWidth() / (float) b.getHeight()));
-                    }
-                    LabelView.Item i = new LabelView.Item("LOGO", data, w, h);
-                    i.image = b;
-                    i.fade = n;
-                    i.x = (label.dotsW() - w) / 2;
-                    i.y = label.dotsH() - h - 16;
-                    label.add(i);
-                }).show();
-    }
-
-    private void save(String name) {
-        if (name.isEmpty()) return;
-        try {
-            getSharedPreferences("templates", 0).edit().putString(name, label.toJson()).apply();
-            toast("Tersimpan");
-        } catch (Exception e) { toast(e.getMessage()); }
-    }
-
-    private void open() {
-        SharedPreferences prefs = getSharedPreferences("templates", 0);
-        String[] names = prefs.getAll().keySet().toArray(new String[0]);
-        Arrays.sort(names);
-        if (names.length == 0) { toast("Belum ada template"); return; }
-        new AlertDialog.Builder(this).setTitle("Buka template").setItems(names, (d, n) -> {
-            try { label.load(prefs.getString(names[n], "")); }
-            catch (Exception e) { toast("Template rusak"); }
+    private void placeWatermark(Bitmap b, String data) {
+        if (screen != EDITOR && screen != DOC) { toast("Tersimpan. Pakai saat mencetak."); return; }
+        new AlertDialog.Builder(this).setTitle("Ketebalan").setItems(new String[]{"Penuh", "Sedang", "Tipis"}, (d, n) -> {
+            float f = Math.min(active.dotsW() * 0.7f / b.getWidth(), active.dotsH() / 3f / b.getHeight());
+            LabelView.Item i = new LabelView.Item("LOGO", data,
+                    Math.max(1, Math.round(b.getWidth() * f)), Math.max(1, Math.round(b.getHeight() * f)));
+            i.image = b;
+            i.fade = n;
+            i.x = (active.dotsW() - i.w) / 2;
+            i.y = active.dotsH() - i.h - 16;
+            active.add(i);
         }).show();
     }
+
+    // ================= Berkas & gambar =================
 
     private void pick(String mime, int request) {
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -306,40 +568,52 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         if (result != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (request == 1 || request == 2) {
+            try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (SecurityException ignored) { } // penyedia berkas tidak mengizinkan akses tetap
+            openDocument(uri, request == 2);
+            return;
+        }
         try {
-            Uri uri = data.getData();
+            Bitmap b = scaleDown(readImage(uri), 1200);
             if (request == 3) {
-                Bitmap b = scaleDown(readImage(uri), 1200);
                 String png = encodePng(b);
                 getSharedPreferences("watermarks", 0).edit()
                         .putString(String.valueOf(System.currentTimeMillis()), png).apply();
-                chooseFade(b, png);
-                return;
+                placeWatermark(b, png);
+            } else {
+                LabelView.Item i = new LabelView.Item("IMAGE", "", 1, 1);
+                setImage(i, b);
+                fit(editor, i);
+                editor.add(i);
             }
-            boolean isPdf = request == 2;
-            int pages = isPdf ? pageCount(uri) : 0;
-            Bitmap b = isPdf ? pdfPage(uri, 0) : scaleDown(readImage(uri), 1600);
-            LabelView.Item i = new LabelView.Item("IMAGE", "", 1, 1);
-            setImage(i, b);
-            fit(i);
-            if (isPdf) {
-                label.items.remove(pdfItem); // ganti PDF lama, watermark tetap
-                pdfItem = i;
-                pdfUri = uri;
-                pdfPages = pages;
-                pdfEdits.clear();
-                label.items.add(0, i);
-                label.selected = i;
-                label.invalidate();
-                toast(pages + " halaman, semuanya akan dicetak");
-            } else label.add(i);
-        } catch (Exception e) { toast("Gagal membuka berkas: " + e.getMessage()); }
+        } catch (Exception e) { toast("Gagal membuka gambar: " + e.getMessage()); }
     }
 
-    private static Bitmap scaleDown(Bitmap b, int max) {
-        float f = Math.min(1f, max / (float) Math.max(b.getWidth(), b.getHeight()));
-        return Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * f)),
-                Math.max(1, Math.round(b.getHeight() * f)), true);
+    private String displayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignored) { } // nama hanya untuk tampilan
+        String last = uri.getLastPathSegment();
+        return last == null ? "berkas" : last;
+    }
+
+    private List<String[]> recents() {
+        List<String[]> list = new ArrayList<>();
+        for (String line : getSharedPreferences("recent", 0).getString("list", "").split("\n")) {
+            String[] p = line.split("\t", 2);
+            if (p.length == 2) list.add(p);
+        }
+        return list;
+    }
+
+    private void remember(Uri uri, String name) {
+        StringBuilder s = new StringBuilder(uri + "\t" + name.replace('\n', ' '));
+        int n = 1;
+        for (String[] r : recents())
+            if (!r[0].equals(uri.toString()) && n++ < 8) s.append('\n').append(r[0]).append('\t').append(r[1]);
+        getSharedPreferences("recent", 0).edit().putString("list", s.toString()).apply();
     }
 
     private Bitmap readImage(Uri uri) throws IOException {
@@ -367,86 +641,107 @@ public class MainActivity extends Activity {
     private Bitmap pdfPage(Uri uri, int index) throws IOException {
         try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r");
              PdfRenderer pdf = new PdfRenderer(fd);
-             PdfRenderer.Page page = pdf.openPage(index)) {
-            // Dua kali resolusi cetak supaya barcode tetap tajam.
-            float f = 2f * Math.max(label.dotsW(), label.dotsH()) / Math.max(page.getWidth(), page.getHeight());
-            Bitmap b = Bitmap.createBitmap(Math.round(page.getWidth() * f),
-                    Math.round(page.getHeight() * f), Bitmap.Config.ARGB_8888);
+             PdfRenderer.Page p = pdf.openPage(index)) {
+            float f = 1920f / Math.max(p.getWidth(), p.getHeight()); // dua kali resolusi cetak
+            Bitmap b = Bitmap.createBitmap(Math.round(p.getWidth() * f), Math.round(p.getHeight() * f),
+                    Bitmap.Config.ARGB_8888);
             b.eraseColor(Color.WHITE);
-            page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+            p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
             return b;
         }
     }
 
-    // ---------- Cetak ----------
-
-    private interface Printer { void print(byte[] job); }
-
-    private void askCopies(Printer printer) {
-        ask("Jumlah salinan", "1", s -> {
-            int n;
-            try { n = Integer.parseInt(s.trim()); } catch (NumberFormatException e) { n = 0; }
-            if (n < 1 || n > 999) { toast("Isi 1-999"); return; }
-            SharedPreferences prefs = getSharedPreferences("print", 0);
-            int paper = prefs.getInt("paper", 0), threshold = prefs.getInt("threshold", 180);
-            boolean pdf = pdfItem != null && label.items.contains(pdfItem);
-            toast("Menyiapkan cetakan...");
-            new Thread(() -> {
-                try {
-                    ByteArrayOutputStream job = new ByteArrayOutputStream();
-                    int pages = pdf ? pdfPages : 1;
-                    for (int page = 0; page < pages; page++) {
-                        Bitmap b = pdf ? label.render(pdfItem, pageItem(page)) : label.render();
-                        int w = b.getWidth(), h = b.getHeight();
-                        int[] px = new int[w * h];
-                        b.getPixels(px, 0, w, 0, 0, w, h);
-                        job.write(Tspl.job(px, w, h, label.widthMm, label.heightMm, paper, 8, n, threshold));
-                    }
-                    runOnUiThread(() -> printer.print(job.toByteArray()));
-                } catch (Exception | OutOfMemoryError e) { toast("Gagal menyiapkan: " + e.getMessage()); }
-            }).start();
-        });
+    private static Bitmap scaleDown(Bitmap b, int max) {
+        float f = Math.min(1f, max / (float) Math.max(b.getWidth(), b.getHeight()));
+        return Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * f)),
+                Math.max(1, Math.round(b.getHeight() * f)), true);
     }
 
-    private LabelView.Item pageItem(int page) throws IOException {
-        if (page == 0) return pdfItem;
-        Bitmap b = pdfPage(pdfUri, page);
-        for (UnaryOperator<Bitmap> op : pdfEdits) b = op.apply(b);
-        LabelView.Item i = new LabelView.Item("IMAGE", "", 1, 1);
+    private static Bitmap rotate(Bitmap b, int degrees) {
+        Matrix m = new Matrix();
+        m.postRotate(degrees);
+        return Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+    }
+
+    /** box berisi pecahan 0..1 agar berlaku untuk semua halaman. */
+    private static Bitmap cut(Bitmap b, RectF box) {
+        int x = Math.max(0, Math.min(b.getWidth() - 1, Math.round(box.left * b.getWidth())));
+        int y = Math.max(0, Math.min(b.getHeight() - 1, Math.round(box.top * b.getHeight())));
+        int w = Math.max(1, Math.min(b.getWidth() - x, Math.round(box.width() * b.getWidth())));
+        int h = Math.max(1, Math.min(b.getHeight() - y, Math.round(box.height() * b.getHeight())));
+        return Bitmap.createBitmap(b, x, y, w, h);
+    }
+
+    /** Membuang tepi putih di sekeliling resi. */
+    private static Bitmap trim(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int left = w, top = h, right = -1, bottom = -1;
+        int[] line = new int[w];
+        for (int y = 0; y < h; y++) {
+            b.getPixels(line, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++)
+                if (Tspl.isDark(line[x], 230)) {
+                    left = Math.min(left, x);
+                    right = Math.max(right, x);
+                    top = Math.min(top, y);
+                    bottom = y;
+                }
+        }
+        if (right < 0) return b;
+        return Bitmap.createBitmap(b, left, top, right - left + 1, bottom - top + 1);
+    }
+
+    private interface BoxAnswer { void ok(RectF box); }
+
+    private void cropDialog(Bitmap b, BoxAnswer answer) {
+        CropView view = new CropView(this, b);
+        new AlertDialog.Builder(this).setTitle("Geser sudut atau sisi kotak").setView(view)
+                .setPositiveButton("Potong", (d, w) -> {
+                    Rect r = view.selection();
+                    float bw = b.getWidth(), bh = b.getHeight();
+                    answer.ok(new RectF(r.left / bw, r.top / bh, r.right / bw, r.bottom / bh));
+                })
+                .setNegativeButton("Batal", null).show();
+    }
+
+    private static void setImage(LabelView.Item i, Bitmap b) {
+        i.data = encodePng(b);
         i.image = b;
-        fit(i);
-        i.x = pdfItem.x;
-        i.y = pdfItem.y;
-        float f = Math.min(pdfItem.w / (float) i.w, pdfItem.h / (float) i.h);
-        i.w = Math.max(1, Math.round(i.w * f));
-        i.h = Math.max(1, Math.round(i.h * f));
-        return i;
     }
+
+    private static String encodePng(Bitmap b) {
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.PNG, 100, png);
+        return Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP);
+    }
+
+    // ================= Printer =================
 
     private static UsbInterface printerInterface(UsbDevice d) {
-        for (int i = 0; i < d.getInterfaceCount(); i++)
-            if (d.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_PRINTER)
-                return d.getInterface(i);
-        for (int i = 0; i < d.getInterfaceCount(); i++)
-            if (d.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_VENDOR_SPEC)
-                return d.getInterface(i);
+        for (int wanted : new int[]{UsbConstants.USB_CLASS_PRINTER, UsbConstants.USB_CLASS_VENDOR_SPEC})
+            for (int i = 0; i < d.getInterfaceCount(); i++)
+                if (d.getInterface(i).getInterfaceClass() == wanted) return d.getInterface(i);
+        return null;
+    }
+
+    private UsbDevice usbPrinter() {
+        UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+        for (UsbDevice d : m.getDeviceList().values())
+            if (printerInterface(d) != null) return d;
         return null;
     }
 
     private void printUsb(byte[] job) {
         UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
-        for (UsbDevice d : m.getDeviceList().values()) {
-            if (printerInterface(d) == null) continue;
-            pendingJob = job;
-            if (m.hasPermission(d)) sendUsb(d, job);
-            else {
-                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-                m.requestPermission(d, PendingIntent.getBroadcast(this, 0,
-                        new Intent(USB_PERMISSION).setPackage(getPackageName()), flags));
-            }
-            return;
+        UsbDevice d = usbPrinter();
+        if (d == null) { toast("Printer USB tidak ditemukan. Cek kabel OTG dan daya printer."); return; }
+        pendingJob = job;
+        if (m.hasPermission(d)) sendUsb(d, job);
+        else {
+            int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            m.requestPermission(d, PendingIntent.getBroadcast(this, 0,
+                    new Intent(USB_PERMISSION).setPackage(getPackageName()), flags));
         }
-        toast("Printer USB tidak ditemukan. Cek kabel OTG dan daya printer.");
     }
 
     private void sendUsb(UsbDevice d, byte[] job) {
@@ -483,7 +778,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 1);
-            toast("Setelah mengizinkan, tekan Cetak lagi");
+            toast("Setelah mengizinkan, tekan Mulai mencetak lagi");
             return;
         }
         BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
@@ -498,15 +793,16 @@ public class MainActivity extends Activity {
                 s.connect();
                 s.getOutputStream().write(job);
                 s.getOutputStream().flush();
-                SystemClock.sleep(1500); // beri waktu buffer terkirim sebelum ditutup
+                SystemClock.sleep(1500);
                 toast("Data terkirim ke printer");
             } catch (IOException e) { toast("Bluetooth gagal: " + e.getMessage()); }
         }).start()).show();
     }
 
-    // ---------- Bantuan UI ----------
+    // ================= Bantuan tampilan =================
 
     private interface Answer { void ok(String s); }
+    private interface Choice { void pick(int n); }
 
     private void ask(String title, String initial, Answer answer) {
         EditText input = new EditText(this);
@@ -518,26 +814,119 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Batal", null).show();
     }
 
-    private void section(LinearLayout root, String title) {
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextSize(16);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(8, 24, 8, 4);
-        root.addView(t);
+    private void confirm(String title, Runnable yes) {
+        new AlertDialog.Builder(this).setTitle(title)
+                .setPositiveButton("Ya", (d, w) -> yes.run())
+                .setNegativeButton("Batal", null).show();
     }
 
-    private Button button(String text, View.OnClickListener l) {
+    private SharedPreferences settings() { return getSharedPreferences("print", 0); }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private static void detach(View v) {
+        if (v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v);
+    }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setBackgroundColor(BG);
+        return l;
+    }
+
+    private GradientDrawable round(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        return g;
+    }
+
+    private TextView text(String s, int sp, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private TextView heading(String s) {
+        TextView t = text(s, 15, Color.BLACK, true);
+        t.setPadding(dp(4), dp(14), dp(4), dp(6));
+        return t;
+    }
+
+    private View bar(String title, Runnable back) {
+        LinearLayout l = new LinearLayout(this);
+        l.setBackgroundColor(Color.WHITE);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        l.setElevation(dp(2));
+        TextView arrow = text(back == null ? "" : "‹", 32, Color.BLACK, false);
+        arrow.setGravity(Gravity.CENTER);
+        if (back != null) arrow.setOnClickListener(v -> back.run());
+        l.addView(arrow, new LinearLayout.LayoutParams(dp(52), dp(60)));
+        TextView t = text(title, 17, Color.BLACK, true);
+        t.setGravity(Gravity.CENTER);
+        t.setMaxLines(2);
+        l.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        l.addView(new View(this), new LinearLayout.LayoutParams(dp(52), 1));
+        return l;
+    }
+
+    private Button button(String s, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(text);
+        b.setText(s);
         b.setAllCaps(false);
+        b.setBackground(round(Color.WHITE, 12));
         b.setOnClickListener(l);
         return b;
     }
 
-    private void row(LinearLayout root, Button... buttons) {
+    private View primary(String s, View.OnClickListener l) {
+        Button b = button(s, l);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(18);
+        b.setBackground(round(ACCENT, 32));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
+        lp.setMargins(dp(16), dp(8), dp(16), dp(12));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private View tile(String icon, String label, View.OnClickListener l) {
+        TextView t = text(icon + "\n" + label, 13, Color.DKGRAY, false);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(round(Color.WHITE, 16));
+        t.setPadding(dp(4), dp(16), dp(4), dp(16));
+        t.setLines(4);
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    private View segment(String[] options, int selected, Choice choice) {
+        LinearLayout l = new LinearLayout(this);
+        l.setBackground(round(SOFT, 12));
+        for (int n = 0; n < options.length; n++) {
+            int index = n;
+            TextView t = text(options[n], 13, n == selected ? Color.WHITE : Color.BLACK, n == selected);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(2), dp(12), dp(2), dp(12));
+            if (n == selected) t.setBackground(round(ACCENT, 12));
+            t.setOnClickListener(v -> choice.pick(index));
+            l.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return l;
+    }
+
+    private void row(LinearLayout root, View... views) {
         LinearLayout r = new LinearLayout(this);
-        for (Button b : buttons) r.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        for (View v : views) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            r.addView(v, lp);
+        }
         root.addView(r);
     }
 
