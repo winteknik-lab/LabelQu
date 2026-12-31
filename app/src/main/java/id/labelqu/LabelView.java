@@ -26,6 +26,7 @@ public class LabelView extends View {
     final List<Item> items = new ArrayList<>();
     Item selected;
     int widthMm = 50, heightMm = 30;
+    String watermark = "";
     private float scale = 1, lastX, lastY;
 
     public LabelView(Context c) { super(c); }
@@ -50,6 +51,7 @@ public class LabelView extends View {
         p.setColor(Color.WHITE);
         c.drawRect(0, 0, dotsW(), dotsH(), p);
         for (Item i : items) draw(c, i);
+        drawWatermark(c);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(2);
         p.setColor(Color.GRAY);
@@ -65,12 +67,33 @@ public class LabelView extends View {
         Canvas c = new Canvas(b);
         c.drawColor(Color.WHITE);
         for (Item i : items) draw(c, i);
+        drawWatermark(c);
         return b;
+    }
+
+    /** Teks diagonal berpola titik, karena printer thermal tidak bisa mencetak abu-abu. */
+    private void drawWatermark(Canvas c) {
+        if (watermark.isEmpty()) return;
+        Bitmap tile = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888);
+        tile.setPixel(0, 0, Color.BLACK);
+        tile.setPixel(1, 1, Color.BLACK);
+        Paint p = new Paint();
+        p.setShader(new BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+        p.setTypeface(Typeface.DEFAULT_BOLD);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTextSize(100);
+        float diagonal = (float) Math.hypot(dotsW(), dotsH());
+        p.setTextSize(Math.min(dotsH() / 2f, 100 * diagonal * 0.8f / Math.max(1, p.measureText(watermark))));
+        c.save();
+        c.rotate((float) -Math.toDegrees(Math.atan2(dotsH(), dotsW())), dotsW() / 2f, dotsH() / 2f);
+        c.drawText(watermark, dotsW() / 2f, dotsH() / 2f + p.getTextSize() * 0.35f, p);
+        c.restore();
     }
 
     private void draw(Canvas c, Item i) {
         Paint p = new Paint();
         p.setColor(Color.BLACK);
+        p.setFilterBitmap(true);
         if (i.type.equals("TEXT")) {
             p.setAntiAlias(true);
             p.setTextSize(i.h);
@@ -127,13 +150,14 @@ public class LabelView extends View {
         for (Item i : items)
             a.put(new JSONObject().put("t", i.type).put("d", i.data)
                     .put("x", i.x).put("y", i.y).put("w", i.w).put("h", i.h));
-        return new JSONObject().put("w", widthMm).put("h", heightMm).put("items", a).toString();
+        return new JSONObject().put("w", widthMm).put("h", heightMm).put("items", a).put("wm", watermark).toString();
     }
 
     void load(String json) throws JSONException {
         JSONObject o = new JSONObject(json);
         widthMm = o.getInt("w");
         heightMm = o.getInt("h");
+        watermark = o.optString("wm", "");
         items.clear();
         selected = null;
         JSONArray a = o.getJSONArray("items");

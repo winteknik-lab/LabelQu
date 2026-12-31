@@ -47,6 +47,9 @@ public class MainActivity extends Activity {
         row(root, button("Edit isi", v -> editSelected()),
                   button("Perbesar", v -> resize(1.2f)),
                   button("Perkecil", v -> resize(1 / 1.2f)));
+        row(root, button("Crop gambar", v -> crop()),
+                  button("Watermark", v -> ask("Teks watermark (kosongkan untuk hapus)", label.watermark,
+                          s -> { label.watermark = s.trim(); label.invalidate(); })));
         row(root, button("Ukuran label", v -> askSize()),
                   button("Simpan", v -> ask("Nama template", "", this::save)),
                   button("Buka", v -> open()));
@@ -90,6 +93,29 @@ public class MainActivity extends Activity {
         i.w = Math.max(16, Math.round(i.w * f));
         i.h = Math.max(16, Math.round(i.h * f));
         label.invalidate();
+    }
+
+    private void crop() {
+        LabelView.Item i = label.selected;
+        if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
+        CropView view = new CropView(this, i.image);
+        new AlertDialog.Builder(this).setTitle("Geser sudut kotak").setView(view)
+                .setPositiveButton("Potong", (d, w) -> {
+                    Rect r = view.selection();
+                    float dotsPerPixel = i.w / (float) i.image.getWidth();
+                    setImage(i, Bitmap.createBitmap(i.image, r.left, r.top, r.width(), r.height()));
+                    i.w = Math.max(1, Math.round(r.width() * dotsPerPixel));
+                    i.h = Math.max(1, Math.round(r.height() * dotsPerPixel));
+                    label.invalidate();
+                })
+                .setNegativeButton("Batal", null).show();
+    }
+
+    private static void setImage(LabelView.Item i, Bitmap b) {
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.PNG, 100, png);
+        i.data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP);
+        i.image = b;
     }
 
     private void askSize() {
@@ -138,12 +164,11 @@ public class MainActivity extends Activity {
             Bitmap b = request == 2 ? firstPdfPage(data.getData()) : readImage(data.getData());
             float f = Math.min(label.dotsW() / (float) b.getWidth(), label.dotsH() / (float) b.getHeight());
             int w = Math.max(1, Math.round(b.getWidth() * f)), h = Math.max(1, Math.round(b.getHeight() * f));
-            Bitmap small = Bitmap.createScaledBitmap(b, w, h, true);
-            ByteArrayOutputStream png = new ByteArrayOutputStream();
-            small.compress(Bitmap.CompressFormat.PNG, 100, png);
-            LabelView.Item i = new LabelView.Item("IMAGE",
-                    Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP), w, h);
-            i.image = small;
+            // Simpan resolusi lebih tinggi dari ukuran cetak agar hasil crop tetap tajam.
+            float keep = Math.min(1f, 1200f / Math.max(b.getWidth(), b.getHeight()));
+            LabelView.Item i = new LabelView.Item("IMAGE", "", w, h);
+            setImage(i, Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * keep)),
+                    Math.max(1, Math.round(b.getHeight() * keep)), true));
             i.x = 0;
             i.y = 0;
             label.add(i);
