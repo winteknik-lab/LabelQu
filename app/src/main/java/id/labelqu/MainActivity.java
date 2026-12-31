@@ -1,0 +1,306 @@
+package id.labelqu;
+
+import android.Manifest;
+import android.app.*;
+import android.bluetooth.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.pdf.PdfRenderer;
+import android.hardware.usb.*;
+import android.net.Uri;
+import android.os.*;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.View;
+import android.widget.*;
+import java.io.*;
+import java.util.*;
+
+public class MainActivity extends Activity {
+    private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
+    private LabelView label;
+    private byte[] pendingJob;
+
+    private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent intent) {
+            UsbDevice d = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            boolean ok = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+            if (ok && d != null && pendingJob != null) sendUsb(d, pendingJob);
+            else toast("Izin USB ditolak");
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        label = new LabelView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(24, 24, 24, 24);
+        root.addView(label);
+        row(root, button("+ Teks", v -> ask("Isi teks", "Teks", s -> add("TEXT", s, 100, 32))),
+                  button("+ Barcode", v -> chooseBarcode()),
+                  button("+ QR", v -> ask("Isi QR", "", s -> add("QR_CODE", s, 160, 160))));
+        row(root, button("+ Gambar", v -> pick("image/*", 1)),
+                  button("+ PDF", v -> pick("application/pdf", 2)),
+                  button("Hapus", v -> { label.items.remove(label.selected); label.selected = null; label.invalidate(); }));
+        row(root, button("Edit isi", v -> editSelected()),
+                  button("Perbesar", v -> resize(1.2f)),
+                  button("Perkecil", v -> resize(1 / 1.2f)));
+        row(root, button("Ukuran label", v -> askSize()),
+                  button("Simpan", v -> ask("Nama template", "", this::save)),
+                  button("Buka", v -> open()));
+        row(root, button("Cetak USB (OTG)", v -> askCopies(this::printUsb)),
+                  button("Cetak Bluetooth", v -> askCopies(this::printBluetooth)));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(root);
+        setContentView(scroll);
+
+        IntentFilter filter = new IntentFilter(USB_PERMISSION);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(usbReceiver, filter);
+    }
+
+    @Override protected void onDestroy() {
+        unregisterReceiver(usbReceiver);
+        super.onDestroy();
+    }
+
+    // ---------- Editor ----------
+
+    private void add(String type, String data, int w, int h) {
+        if (!data.isEmpty()) label.add(new LabelView.Item(type, data, w, h));
+    }
+
+    private void chooseBarcode() {
+        String[] types = {"CODE_128", "EAN_13", "CODE_39", "UPC_A"};
+        new AlertDialog.Builder(this).setTitle("Jenis barcode").setItems(types, (d, n) ->
+                ask("Data " + types[n], "", s -> add(types[n], s, label.dotsW() - 32, 80))).show();
+    }
+
+    private void editSelected() {
+        LabelView.Item i = label.selected;
+        if (i == null || i.type.equals("IMAGE")) { toast("Pilih teks atau kode dulu"); return; }
+        ask("Ubah isi", i.data, s -> { if (!s.isEmpty()) i.data = s; label.invalidate(); });
+    }
+
+    private void resize(float f) {
+        LabelView.Item i = label.selected;
+        if (i == null) { toast("Pilih elemen dulu"); return; }
+        i.w = Math.max(16, Math.round(i.w * f));
+        i.h = Math.max(16, Math.round(i.h * f));
+        label.invalidate();
+    }
+
+    private void askSize() {
+        ask("Ukuran label mm (lebar x tinggi)", label.widthMm + "x" + label.heightMm, s -> {
+            try {
+                String[] p = s.toLowerCase(Locale.ROOT).split("x");
+                int w = Integer.parseInt(p[0].trim()), h = Integer.parseInt(p[1].trim());
+                if (w < 10 || w > 104 || h < 10 || h > 300) throw new IllegalArgumentException();
+                label.widthMm = w;
+                label.heightMm = h;
+                label.requestLayout();
+                label.invalidate();
+            } catch (RuntimeException e) {
+                toast("Contoh: 50x30 (lebar 10-104, tinggi 10-300)");
+            }
+        });
+    }
+
+    private void save(String name) {
+        if (name.isEmpty()) return;
+        try {
+            getSharedPreferences("templates", 0).edit().putString(name, label.toJson()).apply();
+            toast("Tersimpan");
+        } catch (Exception e) { toast(e.getMessage()); }
+    }
+
+    private void open() {
+        SharedPreferences prefs = getSharedPreferences("templates", 0);
+        String[] names = prefs.getAll().keySet().toArray(new String[0]);
+        Arrays.sort(names);
+        if (names.length == 0) { toast("Belum ada template"); return; }
+        new AlertDialog.Builder(this).setTitle("Buka template").setItems(names, (d, n) -> {
+            try { label.load(prefs.getString(names[n], "")); }
+            catch (Exception e) { toast("Template rusak"); }
+        }).show();
+    }
+
+    private void pick(String mime, int request) {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(mime), request);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (result != RESULT_OK || data == null) return;
+        try {
+            Bitmap b = request == 2 ? firstPdfPage(data.getData()) : readImage(data.getData());
+            float f = Math.min(label.dotsW() / (float) b.getWidth(), label.dotsH() / (float) b.getHeight());
+            int w = Math.max(1, Math.round(b.getWidth() * f)), h = Math.max(1, Math.round(b.getHeight() * f));
+            Bitmap small = Bitmap.createScaledBitmap(b, w, h, true);
+            ByteArrayOutputStream png = new ByteArrayOutputStream();
+            small.compress(Bitmap.CompressFormat.PNG, 100, png);
+            LabelView.Item i = new LabelView.Item("IMAGE",
+                    Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP), w, h);
+            i.image = small;
+            i.x = 0;
+            i.y = 0;
+            label.add(i);
+        } catch (Exception e) { toast("Gagal membuka berkas: " + e.getMessage()); }
+    }
+
+    private Bitmap readImage(Uri uri) throws IOException {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(in, null, o);
+        }
+        o.inSampleSize = Math.max(1, Math.max(o.outWidth, o.outHeight) / 2400);
+        o.inJustDecodeBounds = false;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            Bitmap b = BitmapFactory.decodeStream(in, null, o);
+            if (b == null) throw new IOException("bukan gambar");
+            return b;
+        }
+    }
+
+    private Bitmap firstPdfPage(Uri uri) throws IOException {
+        try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r");
+             PdfRenderer pdf = new PdfRenderer(fd);
+             PdfRenderer.Page page = pdf.openPage(0)) {
+            float f = 1200f / Math.max(page.getWidth(), page.getHeight());
+            Bitmap b = Bitmap.createBitmap(Math.round(page.getWidth() * f),
+                    Math.round(page.getHeight() * f), Bitmap.Config.ARGB_8888);
+            b.eraseColor(Color.WHITE);
+            page.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+            return b;
+        }
+    }
+
+    // ---------- Cetak ----------
+
+    private interface Printer { void print(byte[] job); }
+
+    private void askCopies(Printer printer) {
+        ask("Jumlah salinan", "1", s -> {
+            int n;
+            try { n = Integer.parseInt(s.trim()); } catch (NumberFormatException e) { n = 0; }
+            if (n < 1 || n > 999) { toast("Isi 1-999"); return; }
+            Bitmap b = label.render();
+            int w = b.getWidth(), h = b.getHeight();
+            int[] px = new int[w * h];
+            b.getPixels(px, 0, w, 0, 0, w, h);
+            printer.print(Tspl.job(px, w, h, label.widthMm, label.heightMm, 2, 8, n));
+        });
+    }
+
+    private static UsbInterface printerInterface(UsbDevice d) {
+        for (int i = 0; i < d.getInterfaceCount(); i++)
+            if (d.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_PRINTER)
+                return d.getInterface(i);
+        return null;
+    }
+
+    private void printUsb(byte[] job) {
+        UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+        for (UsbDevice d : m.getDeviceList().values()) {
+            if (printerInterface(d) == null) continue;
+            pendingJob = job;
+            if (m.hasPermission(d)) sendUsb(d, job);
+            else {
+                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                m.requestPermission(d, PendingIntent.getBroadcast(this, 0,
+                        new Intent(USB_PERMISSION).setPackage(getPackageName()), flags));
+            }
+            return;
+        }
+        toast("Printer USB tidak ditemukan. Cek kabel OTG dan daya printer.");
+    }
+
+    private void sendUsb(UsbDevice d, byte[] job) {
+        pendingJob = null;
+        new Thread(() -> {
+            UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+            UsbInterface face = printerInterface(d);
+            UsbEndpoint out = null;
+            for (int i = 0; face != null && i < face.getEndpointCount(); i++) {
+                UsbEndpoint e = face.getEndpoint(i);
+                if (e.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK
+                        && e.getDirection() == UsbConstants.USB_DIR_OUT) out = e;
+            }
+            UsbDeviceConnection c = out == null ? null : m.openDevice(d);
+            if (c == null) { toast("Tidak bisa membuka printer"); return; }
+            try {
+                if (!c.claimInterface(face, true)) { toast("Printer sedang dipakai"); return; }
+                int sent = 0;
+                while (sent < job.length) {
+                    int n = c.bulkTransfer(out, job, sent, Math.min(4096, job.length - sent), 10000);
+                    if (n <= 0) { toast("Pengiriman USB gagal"); return; }
+                    sent += n;
+                }
+                toast("Data terkirim ke printer");
+            } finally {
+                c.releaseInterface(face);
+                c.close();
+            }
+        }).start();
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void printBluetooth(byte[] job) {
+        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 1);
+            toast("Setelah mengizinkan, tekan Cetak lagi");
+            return;
+        }
+        BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+        if (a == null || !a.isEnabled()) { toast("Aktifkan Bluetooth"); return; }
+        List<BluetoothDevice> list = new ArrayList<>(a.getBondedDevices());
+        if (list.isEmpty()) { toast("Pairing printer dulu di Pengaturan"); return; }
+        String[] names = new String[list.size()];
+        for (int i = 0; i < names.length; i++) names[i] = list.get(i).getName();
+        new AlertDialog.Builder(this).setTitle("Pilih printer").setItems(names, (d, n) -> new Thread(() -> {
+            UUID spp = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+            try (BluetoothSocket s = list.get(n).createRfcommSocketToServiceRecord(spp)) {
+                s.connect();
+                s.getOutputStream().write(job);
+                s.getOutputStream().flush();
+                SystemClock.sleep(1500); // beri waktu buffer terkirim sebelum ditutup
+                toast("Data terkirim ke printer");
+            } catch (IOException e) { toast("Bluetooth gagal: " + e.getMessage()); }
+        }).start()).show();
+    }
+
+    // ---------- Bantuan UI ----------
+
+    private interface Answer { void ok(String s); }
+
+    private void ask(String title, String initial, Answer answer) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setText(initial);
+        input.selectAll();
+        new AlertDialog.Builder(this).setTitle(title).setView(input)
+                .setPositiveButton("OK", (d, w) -> answer.ok(input.getText().toString()))
+                .setNegativeButton("Batal", null).show();
+    }
+
+    private Button button(String text, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void row(LinearLayout root, Button... buttons) {
+        LinearLayout r = new LinearLayout(this);
+        for (Button b : buttons) r.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(r);
+    }
+
+    private void toast(String s) {
+        runOnUiThread(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show());
+    }
+}

@@ -1,0 +1,154 @@
+package id.labelqu;
+
+import android.content.Context;
+import android.graphics.*;
+import android.util.Base64;
+import android.view.MotionEvent;
+import android.view.View;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.MultiFormatWriter;
+import com.google.zxing.common.BitMatrix;
+import java.util.*;
+import org.json.*;
+
+/** Kanvas label; semua koordinat dalam dot printer. */
+public class LabelView extends View {
+    public static final class Item {
+        String type, data;
+        int x = 16, y = 16, w, h;
+        Bitmap image;
+        Item(String type, String data, int w, int h) {
+            this.type = type; this.data = data; this.w = w; this.h = h;
+        }
+    }
+
+    final List<Item> items = new ArrayList<>();
+    Item selected;
+    int widthMm = 50, heightMm = 30;
+    private float scale = 1, lastX, lastY;
+
+    public LabelView(Context c) { super(c); }
+
+    int dotsW() { return widthMm * 8; }
+    int dotsH() { return heightMm * 8; }
+
+    void add(Item i) { items.add(i); selected = i; invalidate(); }
+
+    @Override protected void onMeasure(int ws, int hs) {
+        int w = MeasureSpec.getSize(ws);
+        scale = w / (float) dotsW();
+        int h = Math.round(dotsH() * scale);
+        int max = getResources().getDisplayMetrics().heightPixels / 2;
+        if (h > max) { h = max; scale = h / (float) dotsH(); }
+        setMeasuredDimension(w, h);
+    }
+
+    @Override protected void onDraw(Canvas c) {
+        c.scale(scale, scale);
+        Paint p = new Paint();
+        p.setColor(Color.WHITE);
+        c.drawRect(0, 0, dotsW(), dotsH(), p);
+        for (Item i : items) draw(c, i);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(2);
+        p.setColor(Color.GRAY);
+        c.drawRect(0, 0, dotsW(), dotsH(), p);
+        if (selected != null) {
+            p.setColor(Color.BLUE);
+            c.drawRect(selected.x, selected.y, selected.x + selected.w, selected.y + selected.h, p);
+        }
+    }
+
+    Bitmap render() {
+        Bitmap b = Bitmap.createBitmap(dotsW(), dotsH(), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(Color.WHITE);
+        for (Item i : items) draw(c, i);
+        return b;
+    }
+
+    private void draw(Canvas c, Item i) {
+        Paint p = new Paint();
+        p.setColor(Color.BLACK);
+        if (i.type.equals("TEXT")) {
+            p.setAntiAlias(true);
+            p.setTextSize(i.h);
+            i.w = Math.max(1, (int) p.measureText(i.data));
+            c.drawText(i.data, i.x, i.y + i.h * 0.82f, p);
+        } else if (i.type.equals("IMAGE")) {
+            if (i.image != null)
+                c.drawBitmap(i.image, null, new Rect(i.x, i.y, i.x + i.w, i.y + i.h), p);
+        } else {
+            try {
+                BitMatrix m = encode(i.type, i.data);
+                boolean qr = i.type.equals("QR_CODE");
+                // Skala bilangan bulat agar garis barcode tajam dan bisa dipindai.
+                int sx = Math.max(1, i.w / m.getWidth());
+                int sy = qr ? Math.max(1, i.h / m.getHeight()) : i.h;
+                if (qr) sx = sy = Math.min(sx, sy);
+                for (int x = 0; x < m.getWidth(); x++)
+                    for (int y = 0; y < m.getHeight(); y++)
+                        if (m.get(x, y))
+                            c.drawRect(i.x + x * sx, i.y + y * sy,
+                                    i.x + (x + 1) * sx, i.y + (y + 1) * sy, p);
+            } catch (Exception e) {
+                p.setTextSize(20);
+                c.drawText("Data tidak valid", i.x, i.y + 20, p);
+            }
+        }
+    }
+
+    static BitMatrix encode(String type, String data) throws Exception {
+        Map<EncodeHintType, Object> hints = new HashMap<>();
+        hints.put(EncodeHintType.MARGIN, 0);
+        hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
+        return new MultiFormatWriter().encode(data, BarcodeFormat.valueOf(type), 1, 1, hints);
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        float x = e.getX() / scale, y = e.getY() / scale;
+        if (e.getAction() == MotionEvent.ACTION_DOWN) {
+            selected = null;
+            for (Item i : items)
+                if (x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h) selected = i;
+            getParent().requestDisallowInterceptTouchEvent(selected != null);
+        } else if (e.getAction() == MotionEvent.ACTION_MOVE && selected != null) {
+            selected.x += Math.round(x - lastX);
+            selected.y += Math.round(y - lastY);
+        }
+        lastX = x; lastY = y;
+        invalidate();
+        return true;
+    }
+
+    String toJson() throws JSONException {
+        JSONArray a = new JSONArray();
+        for (Item i : items)
+            a.put(new JSONObject().put("t", i.type).put("d", i.data)
+                    .put("x", i.x).put("y", i.y).put("w", i.w).put("h", i.h));
+        return new JSONObject().put("w", widthMm).put("h", heightMm).put("items", a).toString();
+    }
+
+    void load(String json) throws JSONException {
+        JSONObject o = new JSONObject(json);
+        widthMm = o.getInt("w");
+        heightMm = o.getInt("h");
+        items.clear();
+        selected = null;
+        JSONArray a = o.getJSONArray("items");
+        for (int n = 0; n < a.length(); n++) {
+            JSONObject j = a.getJSONObject(n);
+            Item i = new Item(j.getString("t"), j.getString("d"), j.getInt("w"), j.getInt("h"));
+            i.x = j.getInt("x");
+            i.y = j.getInt("y");
+            if (i.type.equals("IMAGE")) {
+                byte[] bytes = Base64.decode(i.data, Base64.DEFAULT);
+                i.image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            }
+            items.add(i);
+        }
+        requestLayout();
+        invalidate();
+    }
+}
