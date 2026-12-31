@@ -28,6 +28,7 @@ public class LabelView extends View {
     Item selected;
     int widthMm = 100, heightMm = 120;
     private float scale = 1, lastX, lastY;
+    private boolean resizing;
 
     public LabelView(Context c) { super(c); }
 
@@ -58,6 +59,8 @@ public class LabelView extends View {
         if (selected != null) {
             p.setColor(Color.BLUE);
             c.drawRect(selected.x, selected.y, selected.x + selected.w, selected.y + selected.h, p);
+            p.setStyle(Paint.Style.FILL);
+            c.drawCircle(selected.x + selected.w, selected.y + selected.h, 22 / scale, p);
         }
     }
 
@@ -138,17 +141,35 @@ public class LabelView extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         float x = e.getX() / scale, y = e.getY() / scale;
         if (e.getAction() == MotionEvent.ACTION_DOWN) {
-            selected = null;
-            for (Item i : items)
-                if (x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h) selected = i;
+            resizing = selected != null
+                    && Math.hypot(x - selected.x - selected.w, y - selected.y - selected.h) < 40 / scale;
+            if (!resizing) {
+                selected = null;
+                for (Item i : items)
+                    if (x >= i.x && x <= i.x + i.w && y >= i.y && y <= i.y + i.h) selected = i;
+            }
             getParent().requestDisallowInterceptTouchEvent(selected != null);
         } else if (e.getAction() == MotionEvent.ACTION_MOVE && selected != null) {
-            selected.x += Math.round(x - lastX);
-            selected.y += Math.round(y - lastY);
+            if (resizing) resize(selected, x - selected.x, y - selected.y);
+            else {
+                selected.x += Math.round(x - lastX);
+                selected.y += Math.round(y - lastY);
+            }
         }
         lastX = x; lastY = y;
         invalidate();
         return true;
+    }
+
+    private void resize(Item i, float w, float h) {
+        if (i.type.equals("TEXT")) i.h = Math.max(16, Math.round(h));
+        else if (i.image != null) { // gambar: proporsi tetap
+            i.w = Math.max(24, Math.round(w));
+            i.h = Math.max(1, Math.round(i.w * i.image.getHeight() / (float) i.image.getWidth()));
+        } else {
+            i.w = Math.max(24, Math.round(w));
+            i.h = Math.max(24, Math.round(h));
+        }
     }
 
     String toJson() throws JSONException {

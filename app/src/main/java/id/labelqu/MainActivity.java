@@ -48,19 +48,17 @@ public class MainActivity extends Activity {
         row(root, button("Cetak PDF", v -> pick("application/pdf", 2)),
                   button("+ Gambar", v -> pick("image/*", 1)),
                   button("Watermark", v -> watermarks()));
-        row(root, button("Crop", v -> crop()),
+        row(root, button("✂ Crop", v -> crop()),
                   button("Potong otomatis", v -> edit(MainActivity::trim)),
                   button("Putar 90°", v -> edit(MainActivity::rotate)));
         section(root, "Buat label");
         row(root, button("+ Teks", v -> ask("Isi teks", "Teks", t -> add("TEXT", t, 100, 32))),
                   button("+ Barcode", v -> chooseBarcode()),
                   button("+ QR", v -> ask("Isi QR", "", t -> add("QR_CODE", t, 160, 160))));
-        row(root, button("Edit isi", v -> editSelected()),
-                  button("Perbesar", v -> resize(1.1f)),
-                  button("Perkecil", v -> resize(1 / 1.1f)));
         row(root, button("Hapus", v -> { label.items.remove(label.selected); label.selected = null; label.invalidate(); }),
                   button("Simpan", v -> ask("Nama template", "", this::save)),
                   button("Buka", v -> open()));
+        row(root, button("Edit isi", v -> editSelected()));
         section(root, "Cetak");
         row(root, button("Ukuran label", v -> askSize()),
                   button("Kejelasan", v -> askThreshold()),
@@ -97,37 +95,6 @@ public class MainActivity extends Activity {
         LabelView.Item i = label.selected;
         if (i == null || i.type.equals("IMAGE")) { toast("Pilih teks atau kode dulu"); return; }
         ask("Ubah isi", i.data, s -> { if (!s.isEmpty()) i.data = s; label.invalidate(); });
-    }
-
-    private void resize(float f) {
-        LabelView.Item i = label.selected;
-        if (i == null) { toast("Pilih elemen dulu"); return; }
-        i.w = Math.max(16, Math.round(i.w * f));
-        i.h = Math.max(16, Math.round(i.h * f));
-        label.invalidate();
-    }
-
-    private void crop() {
-        LabelView.Item i = label.selected;
-        if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
-        CropView view = new CropView(this, i.image);
-        new AlertDialog.Builder(this).setTitle("Geser sudut kotak").setView(view)
-                .setPositiveButton("Potong", (d, w) -> {
-                    Rect r = view.selection();
-                    float dotsPerPixel = i.w / (float) i.image.getWidth();
-                    setImage(i, Bitmap.createBitmap(i.image, r.left, r.top, r.width(), r.height()));
-                    i.w = Math.max(1, Math.round(r.width() * dotsPerPixel));
-                    i.h = Math.max(1, Math.round(r.height() * dotsPerPixel));
-                    label.invalidate();
-                })
-                .setNegativeButton("Batal", null).show();
-    }
-
-    private static void setImage(LabelView.Item i, Bitmap b) {
-        ByteArrayOutputStream png = new ByteArrayOutputStream();
-        b.compress(Bitmap.CompressFormat.PNG, 100, png);
-        i.data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP);
-        i.image = b;
     }
 
     private void askSize() {
@@ -198,10 +165,12 @@ public class MainActivity extends Activity {
     }
 
     private void crop() {
+        // Tanpa pilihan, crop langsung berlaku untuk PDF yang sedang dibuka.
+        if (label.selected == null && pdfItem != null && label.items.contains(pdfItem)) label.selected = pdfItem;
         LabelView.Item i = label.selected;
         if (i == null || i.image == null) { toast("Pilih gambar dulu"); return; }
         CropView view = new CropView(this, i.image);
-        new AlertDialog.Builder(this).setTitle("Geser sudut kotak").setView(view)
+        new AlertDialog.Builder(this).setTitle("Geser sudut atau sisi kotak").setView(view)
                 .setPositiveButton("Potong", (d, w) -> {
                     Rect r = view.selection();
                     // Disimpan sebagai pecahan agar berlaku untuk semua halaman PDF.

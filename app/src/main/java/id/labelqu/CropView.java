@@ -10,7 +10,8 @@ public class CropView extends View {
     private final Bitmap image;
     private final RectF box;   // dalam piksel gambar
     private float scale = 1, left = 0;
-    private boolean moveLeft, moveTop;
+    private boolean moveLeft, moveTop, moveRight, moveBottom;
+    private float lastX, lastY;
 
     public CropView(Context c, Bitmap image) {
         super(c);
@@ -45,22 +46,33 @@ public class CropView extends View {
         p.setStrokeWidth(5);
         c.drawRect(r, p);
         p.setStyle(Paint.Style.FILL);
-        for (float x : new float[]{r.left, r.right})
-            for (float y : new float[]{r.top, r.bottom}) c.drawCircle(x, y, 24, p);
+        for (float x : new float[]{r.left, r.centerX(), r.right})
+            for (float y : new float[]{r.top, r.centerY(), r.bottom})
+                if (x != r.centerX() || y != r.centerY()) c.drawCircle(x, y, 22, p);
     }
 
+    /** Sudut atau sisi mengubah ukuran kotak; bagian tengah memindahkannya. */
     @Override public boolean onTouchEvent(MotionEvent e) {
         float x = (e.getX() - left) / scale, y = (e.getY() - 40) / scale;
         if (e.getAction() == MotionEvent.ACTION_DOWN) {
-            moveLeft = Math.abs(x - box.left) < Math.abs(x - box.right);
-            moveTop = Math.abs(y - box.top) < Math.abs(y - box.bottom);
+            float near = 48 / scale;
+            moveLeft = Math.abs(x - box.left) < near && Math.abs(x - box.left) <= Math.abs(x - box.right);
+            moveRight = !moveLeft && Math.abs(x - box.right) < near;
+            moveTop = Math.abs(y - box.top) < near && Math.abs(y - box.top) <= Math.abs(y - box.bottom);
+            moveBottom = !moveTop && Math.abs(y - box.bottom) < near;
             getParent().requestDisallowInterceptTouchEvent(true);
+        } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+            float min = 48 / scale;
+            if (moveLeft) box.left = Math.max(0, Math.min(x, box.right - min));
+            if (moveRight) box.right = Math.min(image.getWidth(), Math.max(x, box.left + min));
+            if (moveTop) box.top = Math.max(0, Math.min(y, box.bottom - min));
+            if (moveBottom) box.bottom = Math.min(image.getHeight(), Math.max(y, box.top + min));
+            if (!moveLeft && !moveRight && !moveTop && !moveBottom)
+                box.offset(Math.max(-box.left, Math.min(x - lastX, image.getWidth() - box.right)),
+                        Math.max(-box.top, Math.min(y - lastY, image.getHeight() - box.bottom)));
         }
-        float min = 24 / scale;
-        if (moveLeft) box.left = Math.max(0, Math.min(x, box.right - min));
-        else box.right = Math.min(image.getWidth(), Math.max(x, box.left + min));
-        if (moveTop) box.top = Math.max(0, Math.min(y, box.bottom - min));
-        else box.bottom = Math.min(image.getHeight(), Math.max(y, box.top + min));
+        lastX = x;
+        lastY = y;
         invalidate();
         return true;
     }
