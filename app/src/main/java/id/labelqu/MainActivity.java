@@ -508,6 +508,23 @@ public class MainActivity extends Activity {
             showDoc();
         }));
 
+        if (shadeMode() == Shade.SHADOW) {
+            TextView level = heading("Kejelasan bayangan: " + shadeLevel() + " / 12");
+            SeekBar slider = new SeekBar(this);
+            slider.setMax(11);
+            slider.setProgress(shadeLevel() - 1);
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                    level.setText("Kejelasan bayangan: " + (p + 1) + " / 12");
+                    settings().edit().putInt("shadeLevel", p + 1).apply();
+                }
+                @Override public void onStartTrackingTouch(SeekBar s) {}
+                @Override public void onStopTrackingTouch(SeekBar s) {}
+            });
+            body.addView(level);
+            body.addView(slider);
+        }
+
         body.addView(heading("Tanda Air (seret untuk memindah, tarik titik biru untuk ukuran)"));
         row(body, button("+ Tambah", v -> watermarks()), button("Hapus", v -> removeSelected()));
         body.addView(opacityControl(doc));
@@ -650,13 +667,15 @@ public class MainActivity extends Activity {
                 view.widthMm, view.heightMm, n));
     }
 
+    private int shadeLevel() { return settings().getInt("shadeLevel", 4); }
+
     private int shadeMode() { return settings().getInt("shade", Shade.SHADOW); }
 
     private Bitmap soften(Bitmap b) {
         int w = b.getWidth(), h = b.getHeight();
         int[] px = new int[w * h];
         b.getPixels(px, 0, w, 0, 0, w, h);
-        Shade.apply(px, w, h, shadeMode());
+        Shade.apply(px, w, h, shadeMode(), shadeLevel());
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
     }
 

@@ -5,9 +5,12 @@ public final class Shade {
     public static final int BOLD = 0, SHADOW = 1, REMOVE = 2;
     private static final int BLACK_BELOW = 70, WHITE_FROM = 235, REACH = 3;
 
+    private static final int[] BAYER = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+
     private Shade() {}
 
-    public static void apply(int[] px, int w, int h, int mode) {
+    /** level 1..12: kerapatan titik bayangan dari 16. */
+    public static void apply(int[] px, int w, int h, int mode, int level) {
         if (mode == BOLD) return;
         int[] lum = new int[w * h];
         for (int n = 0; n < lum.length; n++) {
@@ -34,7 +37,8 @@ public final class Shade {
             for (int x = 0; x < w; x++) {
                 int n = y * w + x;
                 if (!near[n] || lum[n] < BLACK_BELOW) continue;
-                boolean dot = mode == SHADOW && lum[n] < WHITE_FROM && x % 3 == 0 && y % 3 == 0;
+                boolean dot = mode == SHADOW && lum[n] < WHITE_FROM
+                        && BAYER[(y & 3) * 4 + (x & 3)] < level;
                 px[n] = dot ? 0xFF000000 : 0xFFFFFFFF;
             }
     }
