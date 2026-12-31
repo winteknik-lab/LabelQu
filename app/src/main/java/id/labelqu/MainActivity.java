@@ -58,11 +58,35 @@ public class MainActivity extends Activity {
         editor = new LabelView(this);
         doc = new LabelView(this);
         doc.heightFraction = 0.42f;
+        restoreLayout();
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(usbReceiver, filter);
         showHome();
         handleShared(getIntent());
+    }
+
+    @Override protected void onPause() {
+        saveLayout();
+        super.onPause();
+    }
+
+    /** Menyimpan ukuran kertas serta posisi tanda air pada layar cetak (tanpa halaman resi). */
+    private void saveLayout() {
+        List<LabelView.Item> all = new ArrayList<>(doc.items);
+        for (Iterator<LabelView.Item> it = doc.items.iterator(); it.hasNext(); )
+            if (!it.next().type.equals("LOGO")) it.remove();
+        try { getSharedPreferences("layout", 0).edit().putString("doc", doc.toJson()).apply(); }
+        catch (Exception e) { toast("Tanda air gagal disimpan"); }
+        doc.items.clear();
+        doc.items.addAll(all);
+    }
+
+    private void restoreLayout() {
+        String json = getSharedPreferences("layout", 0).getString("doc", null);
+        if (json == null) return;
+        try { doc.load(json); }
+        catch (Exception e) { toast("Tanda air tersimpan tidak bisa dibuka"); }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -524,6 +548,7 @@ public class MainActivity extends Activity {
     // ================= Pengaturan cetak =================
 
     private void showPrint(int from) {
+        saveLayout();
         if (screen != PRINT) previewPage = 0;
         backTo = from;
         screen = PRINT;
@@ -861,7 +886,8 @@ public class MainActivity extends Activity {
                     if (n <= 0) { toast("Pengiriman USB gagal"); return; }
                     sent += n;
                 }
-                toast("Data terkirim ke printer");
+                SystemClock.sleep(500);
+                toast("Terkirim " + job.length / 1024 + " KB ke printer");
             } finally {
                 c.releaseInterface(face);
                 c.close();
@@ -905,10 +931,13 @@ public class MainActivity extends Activity {
             UUID spp = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
             try (BluetoothSocket s = a.getRemoteDevice(address).createRfcommSocketToServiceRecord(spp)) {
                 s.connect();
-                s.getOutputStream().write(job);
-                s.getOutputStream().flush();
-                SystemClock.sleep(1500);
-                toast("Data terkirim ke printer");
+                OutputStream out = s.getOutputStream();
+                for (int sent = 0; sent < job.length; sent += 1024) {
+                    out.write(job, sent, Math.min(1024, job.length - sent));
+                    out.flush();
+                }
+                SystemClock.sleep(2000 + job.length / 8); // sekitar 8 KB per detik
+                toast("Terkirim " + job.length / 1024 + " KB ke printer");
             } catch (IOException e) { toast("Bluetooth gagal: " + e.getMessage()); }
         }).start();
     }

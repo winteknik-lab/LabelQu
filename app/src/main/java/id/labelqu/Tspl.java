@@ -7,44 +7,47 @@ import java.nio.charset.StandardCharsets;
 public final class Tspl {
     private Tspl() {}
 
+    private static final int BAND = 64; // baris per potongan gambar
+
     public static byte[] job(int[] argb, int w, int h, int widthMm, int heightMm,
                              int paper, int density, int copies, int threshold) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int rowBytes = (w + 7) / 8;
+        byte[] bits = pack(argb, w, h, threshold);
         text(out, "SIZE " + widthMm + " mm," + heightMm + " mm\r\n");
         // paper: 0 = gap, 1 = black mark, 2 = kontinu
         text(out, paper == 1 ? "BLINE 2 mm,0 mm\r\n"
                 : paper == 2 ? "GAP 0 mm,0 mm\r\n" : "GAP 2 mm,0 mm\r\n");
-        text(out, "DENSITY " + density + "\r\n");
-        text(out, "DIRECTION 1\r\n");
-        text(out, "CLS\r\n");
-        text(out, "BITMAP 0,0," + rowBytes + "," + h + ",0,");
-        for (int y = 0; y < h; y++) {
-            for (int b = 0; b < rowBytes; b++) {
-                int value = 0xFF; // TSPL: bit 1 = putih, bit 0 = hitam
-                for (int bit = 0; bit < 8; bit++) {
-                    int x = b * 8 + bit;
-                    if (x < w && isDark(argb[y * w + x], threshold)) value &= ~(0x80 >> bit);
-                }
-                out.write(value);
-            }
+        text(out, "DENSITY " + density + "\r\nDIRECTION 1\r\nCLS\r\n");
+        for (int y = 0; y < h; y += BAND) {
+            int rows = Math.min(BAND, h - y);
+            if (blank(bits, y * rowBytes, rows * rowBytes)) continue;
+            text(out, "BITMAP 0," + y + "," + rowBytes + "," + rows + ",0,");
+            for (int n = y * rowBytes; n < (y + rows) * rowBytes; n++) out.write(~bits[n]); // 0 = hitam
+            text(out, "\r\n");
         }
-        text(out, "\r\nPRINT 1," + copies + "\r\n");
+        text(out, "PRINT 1," + copies + "\r\n");
         return out.toByteArray();
     }
 
     /** ZPL (Zebra): bit 1 = hitam. */
     public static byte[] zpl(int[] argb, int w, int h, int paper, int copies, int threshold) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        int rowBytes = (w + 7) / 8, total = rowBytes * h;
-        text(out, "^XA^PW" + w + "^LL" + h + "^LH0,0^MN" + (paper == 1 ? "M" : paper == 2 ? "N" : "Y")
-                + "^FO0,0^GFA," + total + "," + total + "," + rowBytes + ",");
+        int rowBytes = (w + 7) / 8;
+        byte[] bits = pack(argb, w, h, threshold);
         String hex = "0123456789ABCDEF";
-        for (byte v : pack(argb, w, h, threshold)) {
-            out.write(hex.charAt((v >> 4) & 15));
-            out.write(hex.charAt(v & 15));
+        text(out, "^XA^PW" + w + "^LL" + h + "^LH0,0^MN" + (paper == 1 ? "M" : paper == 2 ? "N" : "Y"));
+        for (int y = 0; y < h; y += BAND) {
+            int total = Math.min(BAND, h - y) * rowBytes;
+            if (blank(bits, y * rowBytes, total)) continue;
+            text(out, "^FO0," + y + "^GFA," + total + "," + total + "," + rowBytes + ",");
+            for (int n = y * rowBytes; n < y * rowBytes + total; n++) {
+                out.write(hex.charAt((bits[n] >> 4) & 15));
+                out.write(hex.charAt(bits[n] & 15));
+            }
+            text(out, "^FS\r\n");
         }
-        text(out, "^FS^PQ" + copies + "^XZ\r\n");
+        text(out, "^PQ" + copies + "^XZ\r\n");
         return out.toByteArray();
     }
 
@@ -52,12 +55,23 @@ public final class Tspl {
     public static byte[] epl(int[] argb, int w, int h, int paper, int copies, int threshold) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int rowBytes = (w + 7) / 8;
+        byte[] bits = pack(argb, w, h, threshold);
         text(out, "\nN\nq" + w + "\n");
         text(out, paper == 2 ? "Q" + h + ",0\n" : paper == 1 ? "Q" + h + ",B16\n" : "Q" + h + ",16\n");
-        text(out, "GW0,0," + rowBytes + "," + h + ",");
-        for (byte v : pack(argb, w, h, threshold)) out.write(~v);
-        text(out, "\nP" + copies + "\n");
+        for (int y = 0; y < h; y += BAND) {
+            int rows = Math.min(BAND, h - y);
+            if (blank(bits, y * rowBytes, rows * rowBytes)) continue;
+            text(out, "GW0," + y + "," + rowBytes + "," + rows + ",");
+            for (int n = y * rowBytes; n < (y + rows) * rowBytes; n++) out.write(~bits[n]);
+            text(out, "\n");
+        }
+        text(out, "P" + copies + "\n");
         return out.toByteArray();
+    }
+
+    private static boolean blank(byte[] bits, int from, int length) {
+        for (int n = from; n < from + length; n++) if (bits[n] != 0) return false;
+        return true;
     }
 
     private static byte[] pack(int[] argb, int w, int h, int threshold) {
