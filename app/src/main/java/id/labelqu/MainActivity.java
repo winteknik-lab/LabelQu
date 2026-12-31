@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private Uri docUri;
     private String docName = "";
     private boolean docPdf;
+    private String pageRange = ""; // kosong = semua halaman
     private int docPages = 1, rotation = 0, cropMode = 0; // 0 tidak, 1 otomatis, 2 manual
     private RectF cropBox = new RectF(0, 0, 1, 1);
     private Bitmap raw; // halaman pertama sebelum disunting
@@ -193,10 +194,13 @@ public class MainActivity extends Activity {
                 v -> chooseBluetooth()));
         body.addView(heading("Bahasa printer"));
         body.addView(segment(LANGUAGES, settings().getInt("lang", 0), n -> {
-            settings().edit().putInt("lang", n).apply();
+            SharedPreferences.Editor save = settings().edit().putInt("lang", n);
+            String address = settings().getString("btAddress", null);
+            if (useBluetooth() && address != null) save.putInt("lang_" + address, n);
+            save.apply();
             showConnection();
         }));
-        body.addView(text("Kassen DT-640: TSPL. Printer dengan driver Zebra ZP450: coba ZPL, lalu EPL.",
+        body.addView(text("Coba ZPL dulu (paling cepat lewat Bluetooth). Kalau Cetak tes gagal, pakai TSPL atau EPL.",
                 14, Color.DKGRAY, false));
         body.addView(heading("Status: " + printerStatus()));
         body.addView(button("Cetak tes", v -> testPrint()));
@@ -398,6 +402,7 @@ public class MainActivity extends Activity {
             docPdf = pdf;
             docName = name;
             docPages = pages;
+            pageRange = "";
             raw = first;
             rotation = 0;
             cropMode = 0;
@@ -585,6 +590,19 @@ public class MainActivity extends Activity {
 
         body.addView(heading("Printer: " + printerStatus()));
 
+        if (pages > 1) {
+            body.addView(heading("Halaman yang dicetak"));
+            body.addView(button(pageRange.isEmpty() ? "Semua (1-" + pages + ")" : pageRange,
+                    v -> ask("Contoh: 1-5 atau 1-3,7 (kosong = semua)", pageRange, s -> {
+                        try {
+                            int[] chosen = Pages.parse(s, pages);
+                            pageRange = s.trim();
+                            previewPage = chosen[0];
+                            showPrint(from);
+                        } catch (IllegalArgumentException e) { toast("Isi halaman antara 1 dan " + pages); }
+                    })));
+        }
+
         body.addView(heading("Jumlah salinan"));
         TextView count = text(String.valueOf(copies), 20, Color.BLACK, true);
         count.setGravity(Gravity.CENTER);
@@ -616,7 +634,8 @@ public class MainActivity extends Activity {
     private void startPrint(LabelView view, int pages) {
         boolean isDoc = view == doc;
         int n = copies;
-        print(pages, p -> job(isDoc ? doc.render(docItem, pageItem(p)) : view.render(),
+        int[] chosen = Pages.parse(isDoc ? pageRange : "", pages);
+        print(chosen.length, p -> job(isDoc ? doc.render(docItem, pageItem(chosen[p])) : view.render(),
                 view.widthMm, view.heightMm, n));
     }
 
@@ -1011,7 +1030,9 @@ public class MainActivity extends Activity {
         String[] names = new String[list.size()];
         for (int i = 0; i < names.length; i++) names[i] = String.valueOf(list.get(i).getName());
         new AlertDialog.Builder(this).setTitle("Pilih printer").setItems(names, (d, n) -> {
-            settings().edit().putString("btAddress", list.get(n).getAddress()).putString("btName", names[n]).apply();
+            String address = list.get(n).getAddress();
+            settings().edit().putString("btAddress", address).putString("btName", names[n])
+                    .putInt("lang", settings().getInt("lang_" + address, settings().getInt("lang", 0))).apply();
             showConnection();
         }).show();
     }
