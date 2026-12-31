@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
     private static final int ACCENT = 0xFF0F766E, SOFT = 0xFFE6F2F0, BG = 0xFFF4F6F6;
     private static final int HOME = 0, EDITOR = 1, DOC = 2, PRINT = 3, TEMPLATES = 4, MINE = 5, CONNECT = 6;
-    private static final String[] LANGUAGES = {"TSPL", "ZPL", "EPL", "TSPL cepat"};
+    private static final String[] LANGUAGES = {"TSPL", "ZPL", "EPL"};
 
     private int screen = HOME, backTo = HOME;
     private LabelView editor, doc, active;
@@ -171,10 +171,15 @@ public class MainActivity extends Activity {
 
     // ================= Koneksi printer =================
 
+    private int language() {
+        int n = settings().getInt("lang", 0);
+        return n >= 0 && n < LANGUAGES.length ? n : 0;
+    }
+
     private boolean useBluetooth() { return settings().getInt("conn", 0) == 1; }
 
     private String printerStatus() {
-        String language = LANGUAGES[settings().getInt("lang", 0)];
+        String language = LANGUAGES[language()];
         if (useBluetooth()) return settings().getString("btName", "Bluetooth belum dipilih") + " · " + language;
         return (usbPrinter() != null ? "USB siap" : "USB tidak terhubung") + " · " + language;
     }
@@ -193,14 +198,14 @@ public class MainActivity extends Activity {
         if (useBluetooth()) body.addView(button("Pilih printer: " + settings().getString("btName", "-"),
                 v -> chooseBluetooth()));
         body.addView(heading("Bahasa printer"));
-        body.addView(segment(LANGUAGES, settings().getInt("lang", 0), n -> {
+        body.addView(segment(LANGUAGES, language(), n -> {
             SharedPreferences.Editor save = settings().edit().putInt("lang", n);
             String address = settings().getString("btAddress", null);
             if (useBluetooth() && address != null) save.putInt("lang_" + address, n);
             save.apply();
             showConnection();
         }));
-        body.addView(text("Kassen: coba TSPL cepat, kalau gagal pakai TSPL. iWare: ZPL.",
+        body.addView(text("Kassen: TSPL. iWare: ZPL.",
                 14, Color.DKGRAY, false));
         body.addView(heading("Status: " + printerStatus()));
         body.addView(button("Cetak tes", v -> testPrint()));
@@ -216,7 +221,7 @@ public class MainActivity extends Activity {
         c.drawColor(Color.WHITE);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setTextSize(48);
-        c.drawText("LabelQu " + LANGUAGES[settings().getInt("lang", 0)], 24, 90, p);
+        c.drawText("LabelQu " + LANGUAGES[language()], 24, 90, p);
         c.drawRect(24, 130, 376, 190, p);
         print(1, p2 -> job(b, 50, 30, 1));
     }
@@ -226,10 +231,9 @@ public class MainActivity extends Activity {
         int[] px = new int[w * h];
         b.getPixels(px, 0, w, 0, 0, w, h);
         int paper = settings().getInt("paper", 0), threshold = settings().getInt("threshold", 180);
-        int language = settings().getInt("lang", 0);
+        int language = language();
         if (language == 1) return Tspl.zpl(px, w, h, paper, n, threshold);
         if (language == 2) return Tspl.epl(px, w, h, paper, n, threshold);
-        if (language == 3) return Tspl.tsplFast(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
         return Tspl.job(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
     }
 
@@ -1033,7 +1037,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Pilih printer").setItems(names, (d, n) -> {
             String address = list.get(n).getAddress();
             settings().edit().putString("btAddress", address).putString("btName", names[n])
-                    .putInt("lang", settings().getInt("lang_" + address, settings().getInt("lang", 0))).apply();
+                    .putInt("lang", settings().getInt("lang_" + address, language())).apply();
             showConnection();
         }).show();
     }
