@@ -17,10 +17,30 @@ namespace LabelQu
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 2 && args[0] == "--selftest") return SelfTest(args[1]);
-            var form = new MainForm();
-            if (args.Length == 1) form.Shown += async (_, _) => await form.Open(args[0]);
-            Application.Run(form);
-            return 0;
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) => Report(e.Exception);
+            try
+            {
+                var form = new MainForm();
+                if (args.Length == 1) form.Shown += async (_, _) => await form.Open(args[0]);
+                Application.Run(form);
+                return 0;
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return 1;
+            }
+        }
+
+        /// Menampilkan galat dan menyimpannya di Desktop agar bisa dikirim.
+        static void Report(Exception e)
+        {
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "LabelQu-galat.txt");
+            try { File.WriteAllText(path, e.ToString()); }
+            catch (IOException) { path = "(tidak bisa disimpan)"; }
+            catch (UnauthorizedAccessException) { path = "(tidak bisa disimpan)"; }
+            MessageBox.Show(e.Message + "\n\nRincian: " + path, "LabelQu gagal");
         }
 
         static void Check(bool ok, string what)
