@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
     private static final int ACCENT = 0xFF0F766E, SOFT = 0xFFE6F2F0, BG = 0xFFF4F6F6;
     private static final int HOME = 0, EDITOR = 1, DOC = 2, PRINT = 3, TEMPLATES = 4, MINE = 5, CONNECT = 6;
-    private static final String[] LANGUAGES = {"TSPL", "ZPL", "EPL"};
+    private static final String[] LANGUAGES = {"TSPL", "ZPL", "EPL", "TSPL cepat"};
 
     private int screen = HOME, backTo = HOME;
     private LabelView editor, doc, active;
@@ -200,7 +200,7 @@ public class MainActivity extends Activity {
             save.apply();
             showConnection();
         }));
-        body.addView(text("Coba ZPL dulu (paling cepat lewat Bluetooth). Kalau Cetak tes gagal, pakai TSPL atau EPL.",
+        body.addView(text("Kassen: coba TSPL cepat, kalau gagal pakai TSPL. iWare: ZPL.",
                 14, Color.DKGRAY, false));
         body.addView(heading("Status: " + printerStatus()));
         body.addView(button("Cetak tes", v -> testPrint()));
@@ -229,6 +229,7 @@ public class MainActivity extends Activity {
         int language = settings().getInt("lang", 0);
         if (language == 1) return Tspl.zpl(px, w, h, paper, n, threshold);
         if (language == 2) return Tspl.epl(px, w, h, paper, n, threshold);
+        if (language == 3) return Tspl.tsplFast(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
         return Tspl.job(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
     }
 

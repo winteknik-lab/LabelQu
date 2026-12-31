@@ -32,6 +32,58 @@ public final class Tspl {
         return out.toByteArray();
     }
 
+    /** TSPL dengan gambar PCX terkompresi: jauh lebih kecil daripada BITMAP. */
+    public static byte[] tsplFast(int[] argb, int w, int h, int widthMm, int heightMm,
+                                  int paper, int density, int copies, int threshold) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] image = pcx(pack(argb, w, h, threshold), w, h);
+        text(out, "SIZE " + widthMm + " mm," + heightMm + " mm\r\n");
+        text(out, paper == 1 ? "BLINE 2 mm,0 mm\r\n"
+                : paper == 2 ? "GAP 0 mm,0 mm\r\n" : "GAP 2 mm,0 mm\r\n");
+        text(out, "DENSITY " + density + "\r\nDIRECTION 1\r\n");
+        text(out, "DOWNLOAD \"LQ.PCX\"," + image.length + ",");
+        out.write(image, 0, image.length);
+        text(out, "\r\nCLS\r\nPUTPCX 0,0,\"LQ.PCX\"\r\nPRINT 1," + copies + "\r\n");
+        return out.toByteArray();
+    }
+
+    /** PCX hitam putih (1 bit) dengan kompresi RLE; bit 1 = putih. */
+    static byte[] pcx(byte[] bits, int w, int h) {
+        int rowBytes = (w + 7) / 8, lineBytes = rowBytes + rowBytes % 2;
+        byte[] head = new byte[128];
+        head[0] = 10; // PCX
+        head[1] = 5;  // versi
+        head[2] = 1;  // RLE
+        head[3] = 1;  // bit per piksel
+        word(head, 8, w - 1);
+        word(head, 10, h - 1);
+        word(head, 12, 203);
+        word(head, 14, 203);
+        head[19] = head[20] = head[21] = (byte) 255; // warna 1 = putih
+        head[65] = 1; // jumlah bidang
+        word(head, 66, lineBytes);
+        word(head, 68, 1);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(head, 0, head.length);
+        byte[] line = new byte[lineBytes];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < lineBytes; x++) line[x] = x < rowBytes ? (byte) ~bits[y * rowBytes + x] : -1;
+            for (int x = 0; x < lineBytes; ) {
+                int run = 1;
+                while (run < 63 && x + run < lineBytes && line[x + run] == line[x]) run++;
+                if (run > 1 || (line[x] & 0xC0) == 0xC0) out.write(0xC0 | run);
+                out.write(line[x]);
+                x += run;
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static void word(byte[] data, int at, int value) {
+        data[at] = (byte) value;
+        data[at + 1] = (byte) (value >> 8);
+    }
+
     /** ZPL (Zebra): bit 1 = hitam. */
     public static byte[] zpl(int[] argb, int w, int h, int paper, int copies, int threshold) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
