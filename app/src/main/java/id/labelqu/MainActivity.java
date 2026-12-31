@@ -23,7 +23,8 @@ import java.util.*;
 public class MainActivity extends Activity {
     private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
     private static final int ACCENT = 0xFF0F766E, SOFT = 0xFFE6F2F0, BG = 0xFFF4F6F6;
-    private static final int HOME = 0, EDITOR = 1, DOC = 2, PRINT = 3, TEMPLATES = 4, MINE = 5;
+    private static final int HOME = 0, EDITOR = 1, DOC = 2, PRINT = 3, TEMPLATES = 4, MINE = 5, CONNECT = 6;
+    private static final String[] LANGUAGES = {"TSPL", "ZPL", "EPL"};
 
     private int screen = HOME, backTo = HOME;
     private LabelView editor, doc, active;
@@ -40,7 +41,6 @@ public class MainActivity extends Activity {
 
     // Pengaturan cetak
     private int previewPage, copies = 1;
-    private boolean bluetooth;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) {
@@ -106,7 +106,9 @@ public class MainActivity extends Activity {
         TextView title = text("LabelQu", 24, Color.WHITE, true);
         title.setPadding(dp(12), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(text(usbPrinter() != null ? "🖨 USB siap" : "🖨 USB ✕", 14, Color.WHITE, true));
+        TextView status = text("🖨 " + printerStatus(), 14, Color.WHITE, true);
+        status.setOnClickListener(v -> showConnection());
+        header.addView(status);
         page.addView(header);
 
         LinearLayout body = column();
@@ -115,6 +117,7 @@ public class MainActivity extends Activity {
                   tile("⚡", "Label cepat", v -> quickLabel()),
                   tile("📄", "Cetak PDF", v -> pick("application/pdf", 2)),
                   tile("🖼", "Cetak gambar", v -> pick("image/*", 1)));
+        row(body, button("⚙ Koneksi printer: " + printerStatus(), v -> showConnection()));
 
         TextView recent = text("Baru dibuka", 18, Color.BLACK, true);
         recent.setPadding(dp(8), dp(20), 0, dp(8));
@@ -131,6 +134,70 @@ public class MainActivity extends Activity {
             body.addView(item, lp);
         }
         finishTab(page, body);
+    }
+
+    // ================= Koneksi printer =================
+
+    private boolean useBluetooth() { return settings().getInt("conn", 0) == 1; }
+
+    private String printerStatus() {
+        String language = LANGUAGES[settings().getInt("lang", 0)];
+        if (useBluetooth()) return settings().getString("btName", "Bluetooth belum dipilih") + " · " + language;
+        return (usbPrinter() != null ? "USB siap" : "USB tidak terhubung") + " · " + language;
+    }
+
+    private void showConnection() {
+        screen = CONNECT;
+        LinearLayout page = column();
+        page.addView(bar("Koneksi printer", this::showHome));
+        LinearLayout body = column();
+        body.setPadding(dp(12), dp(12), dp(12), dp(12));
+        body.addView(heading("Sambungan"));
+        body.addView(segment(new String[]{"Kabel USB OTG", "Bluetooth"}, useBluetooth() ? 1 : 0, n -> {
+            settings().edit().putInt("conn", n).apply();
+            showConnection();
+        }));
+        if (useBluetooth()) body.addView(button("Pilih printer: " + settings().getString("btName", "-"),
+                v -> chooseBluetooth()));
+        body.addView(heading("Bahasa printer"));
+        body.addView(segment(LANGUAGES, settings().getInt("lang", 0), n -> {
+            settings().edit().putInt("lang", n).apply();
+            showConnection();
+        }));
+        body.addView(text("Kassen DT-640: TSPL. Printer dengan driver Zebra ZP450: coba ZPL, lalu EPL.",
+                14, Color.DKGRAY, false));
+        body.addView(heading("Status: " + printerStatus()));
+        body.addView(button("Cetak tes", v -> testPrint()));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(page);
+    }
+
+    private void testPrint() {
+        Bitmap b = Bitmap.createBitmap(400, 240, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(Color.WHITE);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(48);
+        c.drawText("LabelQu " + LANGUAGES[settings().getInt("lang", 0)], 24, 90, p);
+        c.drawRect(24, 130, 376, 190, p);
+        send(job(b, 50, 30, 1));
+    }
+
+    private byte[] job(Bitmap b, int widthMm, int heightMm, int n) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        int paper = settings().getInt("paper", 0), threshold = settings().getInt("threshold", 180);
+        int language = settings().getInt("lang", 0);
+        if (language == 1) return Tspl.zpl(px, w, h, paper, n, threshold);
+        if (language == 2) return Tspl.epl(px, w, h, paper, n, threshold);
+        return Tspl.job(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
+    }
+
+    private void send(byte[] job) {
+        if (useBluetooth()) printBluetooth(job); else printUsb(job);
     }
 
     private void showTemplates() {
@@ -217,6 +284,7 @@ public class MainActivity extends Activity {
         row(tools, button("+ Teks", v -> ask("Isi teks", "Teks", s -> add("TEXT", s, 100, 48))),
                    button("+ Barcode", v -> chooseBarcode()),
                    button("+ QR", v -> ask("Isi QR", "", s -> add("QR_CODE", s, 240, 240))));
+        row(tools, button("Opasitas tanda air", v -> askOpacity()));
         row(tools, button("+ Gambar", v -> pick("image/*", 4)),
                    button("Tanda air", v -> watermarks()),
                    button("✂ Crop", v -> cropSelected()));
@@ -343,6 +411,7 @@ public class MainActivity extends Activity {
         LinearLayout page = column();
         page.addView(bar((docPdf ? "Cetak PDF" : "Cetak gambar") + "\n" + docName, this::showHome));
         detach(doc);
+        doc.previewThreshold = settings().getInt("threshold", 180);
         page.addView(doc);
 
         LinearLayout body = column();
@@ -387,6 +456,8 @@ public class MainActivity extends Activity {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
                 value.setText("Kejelasan: " + Math.max(1, p));
                 settings().edit().putInt("threshold", Math.max(1, p)).apply();
+                doc.previewThreshold = Math.max(1, p);
+                doc.invalidate();
             }
             @Override public void onStartTrackingTouch(SeekBar s) {}
             @Override public void onStopTrackingTouch(SeekBar s) {}
@@ -395,12 +466,40 @@ public class MainActivity extends Activity {
 
         body.addView(heading("Tanda Air (seret untuk memindah, tarik titik biru untuk ukuran)"));
         row(body, button("+ Tambah", v -> watermarks()), button("Hapus", v -> removeSelected()));
+        body.addView(opacityControl(doc));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         page.addView(primary("Selanjutnya", v -> showPrint(DOC)));
         setContentView(page);
+    }
+
+    private View opacityControl(LabelView view) {
+        int current = settings().getInt("opacity", 16);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView value = heading("Opasitas tanda air: " + current + " / 16");
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(15);
+        bar.setProgress(current - 1);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                value.setText("Opasitas tanda air: " + (p + 1) + " / 16");
+                settings().edit().putInt("opacity", p + 1).apply();
+                for (LabelView.Item i : view.items) if (i.type.equals("LOGO")) i.fade = p + 1;
+                view.invalidate();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        box.addView(value);
+        box.addView(bar);
+        return box;
+    }
+
+    private void askOpacity() {
+        new AlertDialog.Builder(this).setView(opacityControl(editor)).setPositiveButton("OK", null).show();
     }
 
     private void setSize(int w, int h) {
@@ -443,7 +542,7 @@ public class MainActivity extends Activity {
         preview.setMaxHeight(getResources().getDisplayMetrics().heightPixels * 2 / 5);
         preview.setBackgroundColor(Color.WHITE);
         try {
-            preview.setImageBitmap(from == DOC ? doc.render(docItem, pageItem(previewPage)) : view.render());
+            preview.setImageBitmap(monochrome(from == DOC ? doc.render(docItem, pageItem(previewPage)) : view.render()));
         } catch (IOException e) { toast("Halaman gagal dibuka"); }
         body.addView(preview);
 
@@ -455,10 +554,7 @@ public class MainActivity extends Activity {
                       button("›", v -> { if (previewPage < pages - 1) { previewPage++; showPrint(from); } }));
         }
 
-        body.addView(heading("Peralatan (TSPL): " + (bluetooth ? "Bluetooth"
-                : usbPrinter() != null ? "USB terhubung" : "USB tidak terhubung")));
-        body.addView(segment(new String[]{"Kabel USB OTG", "Bluetooth"}, bluetooth ? 1 : 0,
-                n -> { bluetooth = n == 1; showPrint(from); }));
+        body.addView(heading("Printer: " + printerStatus()));
 
         body.addView(heading("Jumlah salinan"));
         TextView count = text(String.valueOf(copies), 20, Color.BLACK, true);
@@ -489,25 +585,27 @@ public class MainActivity extends Activity {
     }
 
     private void startPrint(LabelView view, int pages) {
-        int paper = settings().getInt("paper", 0), threshold = settings().getInt("threshold", 180);
         boolean isDoc = view == doc;
         int n = copies;
         toast("Menyiapkan " + pages + " halaman...");
         new Thread(() -> {
             try {
-                ByteArrayOutputStream job = new ByteArrayOutputStream();
+                ByteArrayOutputStream all = new ByteArrayOutputStream();
                 for (int p = 0; p < pages; p++) {
                     Bitmap b = isDoc ? doc.render(docItem, pageItem(p)) : view.render();
-                    int w = b.getWidth(), h = b.getHeight();
-                    int[] px = new int[w * h];
-                    b.getPixels(px, 0, w, 0, 0, w, h);
-                    job.write(Tspl.job(px, w, h, view.widthMm, view.heightMm, paper, 8, n, threshold));
+                    all.write(job(b, view.widthMm, view.heightMm, n));
                 }
-                runOnUiThread(() -> {
-                    if (bluetooth) printBluetooth(job.toByteArray()); else printUsb(job.toByteArray());
-                });
+                runOnUiThread(() -> send(all.toByteArray()));
             } catch (Exception | OutOfMemoryError e) { toast("Gagal menyiapkan: " + e.getMessage()); }
         }).start();
+    }
+
+    private Bitmap monochrome(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight(), threshold = settings().getInt("threshold", 180);
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        for (int n = 0; n < px.length; n++) px[n] = Tspl.isDark(px[n], threshold) ? Color.BLACK : Color.WHITE;
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
     }
 
     // ================= Tanda air gambar =================
@@ -547,16 +645,14 @@ public class MainActivity extends Activity {
 
     private void placeWatermark(Bitmap b, String data) {
         if (screen != EDITOR && screen != DOC) { toast("Tersimpan. Pakai saat mencetak."); return; }
-        new AlertDialog.Builder(this).setTitle("Ketebalan").setItems(new String[]{"Penuh", "Sedang", "Tipis"}, (d, n) -> {
-            float f = Math.min(active.dotsW() * 0.7f / b.getWidth(), active.dotsH() / 3f / b.getHeight());
-            LabelView.Item i = new LabelView.Item("LOGO", data,
-                    Math.max(1, Math.round(b.getWidth() * f)), Math.max(1, Math.round(b.getHeight() * f)));
-            i.image = b;
-            i.fade = n;
-            i.x = (active.dotsW() - i.w) / 2;
-            i.y = active.dotsH() - i.h - 16;
-            active.add(i);
-        }).show();
+        float f = Math.min(active.dotsW() * 0.7f / b.getWidth(), active.dotsH() / 3f / b.getHeight());
+        LabelView.Item i = new LabelView.Item("LOGO", data,
+                Math.max(1, Math.round(b.getWidth() * f)), Math.max(1, Math.round(b.getHeight() * f)));
+        i.image = b;
+        i.fade = settings().getInt("opacity", 16);
+        i.x = (active.dotsW() - i.w) / 2;
+        i.y = active.dotsH() - i.h - 16;
+        active.add(i);
     }
 
     // ================= Berkas & gambar =================
@@ -773,30 +869,48 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    @SuppressWarnings("MissingPermission")
-    private void printBluetooth(byte[] job) {
+    private BluetoothAdapter bluetoothReady() {
         if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 1);
-            toast("Setelah mengizinkan, tekan Mulai mencetak lagi");
-            return;
+            toast("Setelah mengizinkan, tekan sekali lagi");
+            return null;
         }
         BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
-        if (a == null || !a.isEnabled()) { toast("Aktifkan Bluetooth"); return; }
+        if (a == null || !a.isEnabled()) { toast("Aktifkan Bluetooth"); return null; }
+        return a;
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void chooseBluetooth() {
+        BluetoothAdapter a = bluetoothReady();
+        if (a == null) return;
         List<BluetoothDevice> list = new ArrayList<>(a.getBondedDevices());
-        if (list.isEmpty()) { toast("Pairing printer dulu di Pengaturan"); return; }
+        if (list.isEmpty()) { toast("Pairing printer dulu di Pengaturan HP"); return; }
         String[] names = new String[list.size()];
-        for (int i = 0; i < names.length; i++) names[i] = list.get(i).getName();
-        new AlertDialog.Builder(this).setTitle("Pilih printer").setItems(names, (d, n) -> new Thread(() -> {
+        for (int i = 0; i < names.length; i++) names[i] = String.valueOf(list.get(i).getName());
+        new AlertDialog.Builder(this).setTitle("Pilih printer").setItems(names, (d, n) -> {
+            settings().edit().putString("btAddress", list.get(n).getAddress()).putString("btName", names[n]).apply();
+            showConnection();
+        }).show();
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void printBluetooth(byte[] job) {
+        BluetoothAdapter a = bluetoothReady();
+        if (a == null) return;
+        String address = settings().getString("btAddress", null);
+        if (address == null) { toast("Pilih printer dulu di Koneksi printer"); return; }
+        new Thread(() -> {
             UUID spp = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
-            try (BluetoothSocket s = list.get(n).createRfcommSocketToServiceRecord(spp)) {
+            try (BluetoothSocket s = a.getRemoteDevice(address).createRfcommSocketToServiceRecord(spp)) {
                 s.connect();
                 s.getOutputStream().write(job);
                 s.getOutputStream().flush();
                 SystemClock.sleep(1500);
                 toast("Data terkirim ke printer");
             } catch (IOException e) { toast("Bluetooth gagal: " + e.getMessage()); }
-        }).start()).show();
+        }).start();
     }
 
     // ================= Bantuan tampilan =================

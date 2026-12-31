@@ -19,7 +19,9 @@ public class LabelView extends View {
         int x = 16, y = 16, w, h;
         Bitmap image;
         boolean locked; // halaman dokumen: tidak bisa dipilih atau digeser
-        int fade; // watermark: 0 = penuh, 1 = sedang, 2 = tipis
+        int fade; // opasitas tanda air 1..16 (0 = penuh)
+        Bitmap cache, cacheSource;
+        int cacheLevel;
         Item(String type, String data, int w, int h) {
             this.type = type; this.data = data; this.w = w; this.h = h;
         }
@@ -31,6 +33,7 @@ public class LabelView extends View {
     private float scale = 1, offset, lastX, lastY;
     private boolean resizing;
     float heightFraction = 0.45f;
+    int previewThreshold; // 0 = warna asli, selain itu pratinjau hitam putih
 
     void clear() { items.clear(); selected = null; requestLayout(); invalidate(); }
 
@@ -57,7 +60,13 @@ public class LabelView extends View {
         Paint p = new Paint();
         p.setColor(Color.WHITE);
         c.drawRect(0, 0, dotsW(), dotsH(), p);
-        for (Item i : items) draw(c, i);
+        ColorFilter mono = null;
+        if (previewThreshold > 0) {
+            float cut = -255f * previewThreshold;
+            mono = new ColorMatrixColorFilter(new float[]{
+                    76, 150, 29, 0, cut, 76, 150, 29, 0, cut, 76, 150, 29, 0, cut, 0, 0, 0, 1, 0});
+        }
+        for (Item i : items) draw(c, i, mono);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(2);
         p.setColor(Color.GRAY);
@@ -77,33 +86,35 @@ public class LabelView extends View {
         Bitmap b = Bitmap.createBitmap(dotsW(), dotsH(), Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         c.drawColor(Color.WHITE);
-        for (Item i : items) draw(c, i == target ? replacement : i);
+        for (Item i : items) draw(c, i == target ? replacement : i, null);
         return b;
     }
 
-    /** DARKEN membuat latar putih logo tembus; pola titik mengatur ketebalannya. */
+    private static final int[] BAYER = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+
+    /** Printer thermal tidak punya abu-abu: opasitas dibuat dari kerapatan titik hitam. */
     private void drawLogo(Canvas c, Item i) {
         if (i.image == null) return;
-        Rect r = new Rect(i.x, i.y, i.x + i.w, i.y + i.h);
-        Paint layer = new Paint();
-        layer.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DARKEN));
-        c.saveLayer(new RectF(r), layer);
-        Paint p = new Paint();
-        p.setFilterBitmap(true);
-        c.drawBitmap(i.image, null, r, p);
-        if (i.fade > 0) {
-            Bitmap tile = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
-            tile.setPixel(0, 0, Color.BLACK);
-            if (i.fade == 1) tile.setPixel(1, 1, Color.BLACK);
-            Paint mask = new Paint();
-            mask.setShader(new BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
-            mask.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-            c.drawRect(r, mask);
+        int level = i.fade <= 0 ? 16 : i.fade;
+        Bitmap cache = i.cache;
+        if (cache == null || cache.getWidth() != i.w || cache.getHeight() != i.h
+                || i.cacheLevel != level || i.cacheSource != i.image) {
+            int[] px = new int[i.w * i.h];
+            Bitmap.createScaledBitmap(i.image, i.w, i.h, true).getPixels(px, 0, i.w, 0, 0, i.w, i.h);
+            for (int y = 0; y < i.h; y++)
+                for (int x = 0; x < i.w; x++) {
+                    int n = y * i.w + x;
+                    px[n] = Tspl.isDark(px[n], 200) && BAYER[(y & 3) * 4 + (x & 3)] < level ? Color.BLACK : 0;
+                }
+            cache = Bitmap.createBitmap(px, i.w, i.h, Bitmap.Config.ARGB_8888);
+            i.cache = cache;
+            i.cacheLevel = level;
+            i.cacheSource = i.image;
         }
-        c.restore();
+        c.drawBitmap(cache, i.x, i.y, null);
     }
 
-    private void draw(Canvas c, Item i) {
+    private void draw(Canvas c, Item i, ColorFilter mono) {
         Paint p = new Paint();
         p.setColor(Color.BLACK);
         p.setFilterBitmap(true);
@@ -113,6 +124,7 @@ public class LabelView extends View {
             i.w = Math.max(1, (int) p.measureText(i.data));
             c.drawText(i.data, i.x, i.y + i.h * 0.82f, p);
         } else if (i.type.equals("IMAGE")) {
+            p.setColorFilter(mono);
             if (i.image != null)
                 c.drawBitmap(i.image, null, new Rect(i.x, i.y, i.x + i.w, i.y + i.h), p);
         } else if (i.type.equals("LOGO")) {
