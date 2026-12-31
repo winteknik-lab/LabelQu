@@ -502,6 +502,12 @@ public class MainActivity extends Activity {
         });
         body.addView(bar);
 
+        body.addView(heading("Tulisan abu-abu (mis. COD) - lihat hasilnya di Selanjutnya"));
+        body.addView(segment(new String[]{"Tebal", "Bayangan", "Hilang"}, shadeMode(), n -> {
+            settings().edit().putInt("shade", n).apply();
+            showDoc();
+        }));
+
         body.addView(heading("Tanda Air (seret untuk memindah, tarik titik biru untuk ukuran)"));
         row(body, button("+ Tambah", v -> watermarks()), button("Hapus", v -> removeSelected()));
         body.addView(opacityControl(doc));
@@ -581,7 +587,7 @@ public class MainActivity extends Activity {
         preview.setMaxHeight(getResources().getDisplayMetrics().heightPixels * 2 / 5);
         preview.setBackgroundColor(Color.WHITE);
         try {
-            preview.setImageBitmap(monochrome(from == DOC ? doc.render(docItem, pageItem(previewPage)) : view.render()));
+            preview.setImageBitmap(monochrome(from == DOC ? soften(doc.render(docItem, pageItem(previewPage))) : view.render()));
         } catch (IOException e) { toast("Halaman gagal dibuka"); }
         body.addView(preview);
 
@@ -640,8 +646,18 @@ public class MainActivity extends Activity {
         boolean isDoc = view == doc;
         int n = copies;
         int[] chosen = Pages.parse(isDoc ? pageRange : "", pages);
-        print(chosen.length, p -> job(isDoc ? doc.render(docItem, pageItem(chosen[p])) : view.render(),
+        print(chosen.length, p -> job(isDoc ? soften(doc.render(docItem, pageItem(chosen[p]))) : view.render(),
                 view.widthMm, view.heightMm, n));
+    }
+
+    private int shadeMode() { return settings().getInt("shade", Shade.SHADOW); }
+
+    private Bitmap soften(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        Shade.apply(px, w, h, shadeMode());
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
     }
 
     private Bitmap monochrome(Bitmap b) {
