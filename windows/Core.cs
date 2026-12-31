@@ -74,7 +74,7 @@ namespace LabelQu
                     string previous = null;
                     for (int r = y; r < y + rows; r++)
                     {
-                        string line = Convert.ToHexString(bits, r * row, row);
+                        string line = BitConverter.ToString(bits, r * row, row).Replace("-", "");
                         Text(o, line == previous ? ":" : Compress(line));
                         previous = line;
                     }
@@ -125,7 +125,9 @@ namespace LabelQu
     /// Area abu-abu yang luas (mis. tulisan "COD"): 0 = tebal, 1 = bayangan, 2 = hilang.
     static class Shade
     {
-        public static void Apply(int[] px, int w, int h, int mode)
+        static readonly int[] Bayer = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+        public static void Apply(int[] px, int w, int h, int mode, int level)
         {
             if (mode == 0) return;
             var lum = new int[w * h];
@@ -156,7 +158,7 @@ namespace LabelQu
                 {
                     int n = y * w + x;
                     if (!near[n] || lum[n] < 70) continue;
-                    bool dot = mode == 1 && lum[n] < 235 && x % 3 == 0 && y % 3 == 0;
+                    bool dot = mode == 1 && lum[n] < 235 && Bayer[(y & 3) * 4 + (x & 3)] < level;
                     px[n] = dot ? unchecked((int)0xFF000000) : -1;
                 }
         }

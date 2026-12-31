@@ -13,7 +13,6 @@ namespace LabelQu
         [STAThread]
         static int Main(string[] args)
         {
-            Application.SetHighDpiMode(HighDpiMode.SystemAware);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 2 && args[0] == "--selftest") return SelfTest(args[1]);
@@ -55,7 +54,7 @@ namespace LabelQu
             {
                 var px = Enumerable.Repeat(-1, 8).ToArray();
                 px[0] = unchecked((int)0xFF000000);
-                string Latin(byte[] b) => Encoding.Latin1.GetString(b);
+                string Latin(byte[] b) => Encoding.GetEncoding(28591).GetString(b);
                 Check(Latin(Tspl.Job(1, px, 8, 1, 50, 30, 0, 2)).Contains("^GFA,1,1,1,8,^FS\r\n^PQ2^XZ"), "ZPL");
                 Check(Latin(Tspl.Job(0, px, 8, 1, 50, 30, 0, 1)).Contains("BITMAP 0,0,1,1,0,\u007f\r\nPRINT 1,1"), "TSPL");
                 Check(Latin(Tspl.Job(2, px, 8, 1, 50, 30, 0, 1)).Contains("GW0,0,1,1,\u007f\nP1"), "EPL");

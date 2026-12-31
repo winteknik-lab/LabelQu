@@ -7,7 +7,7 @@ using System.Drawing.Printing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.Json;
+using System.Web.Script.Serialization;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Windows.Data.Pdf;
@@ -33,6 +33,7 @@ namespace LabelQu
         public int Paper { get; set; }
         public int Threshold { get; set; } = 180;
         public int Shade { get; set; } = 1;
+        public int ShadeLevel { get; set; } = 4;
         public int Opacity { get; set; } = 16;
         public Mark Mark { get; set; }
     }
@@ -65,10 +66,12 @@ namespace LabelQu
             paper = Choice("Gap", "Black mark", "Kontinu"), crop = Choice("Tidak", "Otomatis", "Manual (seret di pratinjau)"),
             turn = Choice("0°", "90°", "180°", "270°"), shade = Choice("Tebal", "Bayangan", "Hilang"), marks = Choice();
         readonly NumericUpDown widthBox = Number(10, 104), heightBox = Number(10, 300), copies = Number(1, 999);
-        readonly TrackBar clarity = Slider(1, 254), opacity = Slider(1, 16), markSize = Slider(10, 100);
+        readonly TrackBar clarity = Slider(1, 254), opacity = Slider(1, 16), markSize = Slider(10, 100), shadeLevel = Slider(1, 12);
         readonly TextBox range = new() { Width = 300 };
         readonly Label fileName = Caption("Belum ada berkas"), pageLabel = Caption("-"), status = Caption("");
         readonly Button print = new() { Text = "Cetak", Width = 300, Height = 48, BackColor = Accent, ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+
+        static int Clamp(int v, int min, int max) => Math.Max(min, Math.Min(max, v));
 
         static ComboBox Choice(params string[] items)
         {
@@ -97,6 +100,7 @@ namespace LabelQu
         public MainForm()
         {
             Text = "LabelQu";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = new Font("Segoe UI", 9.5f);
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -119,7 +123,7 @@ namespace LabelQu
                 Caption("Printer"), printer, Caption("Bahasa printer"), language, Command("Cetak tes", (_, _) => TestPrint(), 300),
                 Caption("Ukuran kertas (mm): pilihan, lebar, tinggi"), size, Row(widthBox, heightBox),
                 Caption("Jenis kertas"), paper, Caption("Potong"), crop, Caption("Memutar"), turn,
-                Caption("Kejelasan"), clarity, Caption("Tulisan abu-abu (mis. COD)"), shade,
+                Caption("Kejelasan"), clarity, Caption("Tulisan abu-abu (mis. COD)"), shade, Caption("Kejelasan bayangan"), shadeLevel,
                 Caption("Tanda Air Saya (seret di pratinjau untuk memindah)"), marks,
                 Row(Command("+ Gambar baru...", (_, _) => AddMark()), Command("Hapus tersimpan", (_, _) => DeleteMark())),
                 Caption("Ukuran tanda air"), markSize, Caption("Opasitas tanda air"), opacity);
@@ -132,16 +136,17 @@ namespace LabelQu
             if (printer.Items.Contains(settings.Printer)) printer.SelectedItem = settings.Printer;
             else if (printer.Items.Count > 0) printer.SelectedIndex = 0;
             ShowLanguage();
-            widthBox.Value = Math.Clamp(settings.WidthMm, 10, 104);
-            heightBox.Value = Math.Clamp(settings.HeightMm, 10, 300);
+            widthBox.Value = Clamp(settings.WidthMm, 10, 104);
+            heightBox.Value = Clamp(settings.HeightMm, 10, 300);
             ShowSize();
-            paper.SelectedIndex = Math.Clamp(settings.Paper, 0, 2);
+            paper.SelectedIndex = Clamp(settings.Paper, 0, 2);
             crop.SelectedIndex = 0;
             turn.SelectedIndex = 0;
-            clarity.Value = Math.Clamp(settings.Threshold, 1, 254);
-            shade.SelectedIndex = Math.Clamp(settings.Shade, 0, 2);
-            opacity.Value = Math.Clamp(settings.Opacity, 1, 16);
-            markSize.Value = settings.Mark == null ? 70 : Math.Clamp(settings.Mark.Width * 100 / Dots.Width, 10, 100);
+            clarity.Value = Clamp(settings.Threshold, 1, 254);
+            shade.SelectedIndex = Clamp(settings.Shade, 0, 2);
+            shadeLevel.Value = Clamp(settings.ShadeLevel, 1, 12);
+            opacity.Value = Clamp(settings.Opacity, 1, 16);
+            markSize.Value = settings.Mark == null ? 70 : Clamp(settings.Mark.Width * 100 / Dots.Width, 10, 100);
             ListMarks();
             loading = false;
 
@@ -162,6 +167,7 @@ namespace LabelQu
             paper.SelectedIndexChanged += (_, _) => Changed(() => settings.Paper = paper.SelectedIndex);
             clarity.ValueChanged += (_, _) => Changed(() => settings.Threshold = clarity.Value);
             shade.SelectedIndexChanged += (_, _) => Changed(() => settings.Shade = shade.SelectedIndex);
+            shadeLevel.ValueChanged += (_, _) => Changed(() => settings.ShadeLevel = shadeLevel.Value);
             opacity.ValueChanged += (_, _) => Changed(() => settings.Opacity = opacity.Value);
             crop.SelectedIndexChanged += (_, _) => { if (loading) return; cropMode = crop.SelectedIndex; if (cropMode == 2) cropBox = new RectangleF(0, 0, 1, 1); Redraw(); };
             turn.SelectedIndexChanged += (_, _) =>
@@ -192,11 +198,11 @@ namespace LabelQu
         {
             string path = Path.Combine(home, "settings.json");
             if (!System.IO.File.Exists(path)) return;
-            try { settings = JsonSerializer.Deserialize<Settings>(System.IO.File.ReadAllText(path)) ?? new Settings(); }
-            catch (JsonException) { MessageBox.Show("Pengaturan lama rusak, memakai bawaan."); }
+            try { settings = new JavaScriptSerializer().Deserialize<Settings>(System.IO.File.ReadAllText(path)) ?? new Settings(); }
+            catch (Exception e) when (e is ArgumentException || e is InvalidOperationException) { MessageBox.Show("Pengaturan lama rusak, memakai bawaan."); }
         }
 
-        void Store() => System.IO.File.WriteAllText(Path.Combine(home, "settings.json"), JsonSerializer.Serialize(settings));
+        void Store() => System.IO.File.WriteAllText(Path.Combine(home, "settings.json"), new JavaScriptSerializer().Serialize(settings));
 
         void Changed(Action apply)
         {
@@ -206,7 +212,7 @@ namespace LabelQu
             Redraw();
         }
 
-        void ShowLanguage() => language.SelectedIndex = settings.Languages.TryGetValue(printer.Text, out int n) ? Math.Clamp(n, 0, 2) : 0;
+        void ShowLanguage() => language.SelectedIndex = settings.Languages.TryGetValue(printer.Text, out int n) ? Clamp(n, 0, 2) : 0;
 
         void ShowSize()
         {
@@ -358,7 +364,7 @@ namespace LabelQu
                 g.DrawImage(turned, target, area, GraphicsUnit.Pixel);
             }
             var px = Pixels(canvas);
-            Shade.Apply(px, w, h, settings.Shade);
+            Shade.Apply(px, w, h, settings.Shade, settings.ShadeLevel);
             for (int n = 0; n < px.Length; n++)
             {
                 int c = px[n];

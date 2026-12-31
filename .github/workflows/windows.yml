@@ -12,12 +12,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: '8.0.x' }
-      - run: dotnet publish windows/LabelQu.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out
-      - name: Uji mandiri
+      - run: dotnet build windows/LabelQu.csproj -c Release -o out
+      - name: Buat installer
         shell: pwsh
         run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DVersion=1.1.${{ github.run_number }}" windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer gagal dibuat' }
+      - name: Uji pasang lalu uji mandiri
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\LabelQu"
+          $i = Start-Process dist/LabelQu-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=$dir" -PassThru -Wait
+          if ($i.ExitCode -ne 0) { throw "Pemasangan gagal ($($i.ExitCode))" }
+          Get-ChildItem $dir | Select-Object Name, Length | Format-Table
           New-Item -ItemType Directory test | Out-Null
-          $p = Start-Process out/LabelQu.exe -ArgumentList '--selftest', (Resolve-Path test) -PassThru
+          $p = Start-Process "$dir\LabelQu.exe" -ArgumentList '--selftest', "`"$((Resolve-Path test).Path)`"" -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Uji mandiri macet' }
           if (Test-Path test/selftest.log) { Get-Content test/selftest.log }
           if ($p.ExitCode -ne 0) { throw "Uji mandiri gagal ($($p.ExitCode))" }
@@ -25,4 +36,4 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "windows-1.0.${{ github.run_number }}" out/LabelQu.exe test/tampilan.png --title "LabelQu Windows 1.0.${{ github.run_number }}" --notes "Windows 10/11 64-bit" --latest=false
+        run: gh release create "windows-1.1.${{ github.run_number }}" dist/LabelQu-Setup.exe test/tampilan.png --title "LabelQu Windows 1.1.${{ github.run_number }}" --notes "Windows 11" --latest=false
