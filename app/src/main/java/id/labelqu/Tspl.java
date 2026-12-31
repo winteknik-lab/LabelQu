@@ -21,9 +21,11 @@ public final class Tspl {
         text(out, "DENSITY " + density + "\r\nDIRECTION 1\r\nCLS\r\n");
         for (int y = 0; y < h; y += BAND) {
             int rows = Math.min(BAND, h - y);
-            if (blank(bits, y * rowBytes, rows * rowBytes)) continue;
-            text(out, "BITMAP 0," + y + "," + rowBytes + "," + rows + ",0,");
-            for (int n = y * rowBytes; n < (y + rows) * rowBytes; n++) out.write(~bits[n]); // 0 = hitam
+            int[] c = columns(bits, rowBytes, y, rows);
+            if (c == null) continue;
+            text(out, "BITMAP " + c[0] * 8 + "," + y + "," + (c[1] - c[0] + 1) + "," + rows + ",0,");
+            for (int r = y; r < y + rows; r++)
+                for (int x = c[0]; x <= c[1]; x++) out.write(~bits[r * rowBytes + x]); // 0 = hitam
             text(out, "\r\n");
         }
         text(out, "PRINT 1," + copies + "\r\n");
@@ -41,9 +43,17 @@ public final class Tspl {
             int total = Math.min(BAND, h - y) * rowBytes;
             if (blank(bits, y * rowBytes, total)) continue;
             text(out, "^FO0," + y + "^GFA," + total + "," + total + "," + rowBytes + ",");
-            for (int n = y * rowBytes; n < y * rowBytes + total; n++) {
-                out.write(hex.charAt((bits[n] >> 4) & 15));
-                out.write(hex.charAt(bits[n] & 15));
+            String previous = null;
+            for (int r = y; r < y + total / rowBytes; r++) {
+                char[] row = new char[rowBytes * 2];
+                for (int x = 0; x < rowBytes; x++) {
+                    byte v = bits[r * rowBytes + x];
+                    row[x * 2] = hex.charAt((v >> 4) & 15);
+                    row[x * 2 + 1] = hex.charAt(v & 15);
+                }
+                String line = new String(row);
+                text(out, line.equals(previous) ? ":" : compress(line));
+                previous = line;
             }
             text(out, "^FS\r\n");
         }
@@ -60,13 +70,52 @@ public final class Tspl {
         text(out, paper == 2 ? "Q" + h + ",0\n" : paper == 1 ? "Q" + h + ",B16\n" : "Q" + h + ",16\n");
         for (int y = 0; y < h; y += BAND) {
             int rows = Math.min(BAND, h - y);
-            if (blank(bits, y * rowBytes, rows * rowBytes)) continue;
-            text(out, "GW0," + y + "," + rowBytes + "," + rows + ",");
-            for (int n = y * rowBytes; n < (y + rows) * rowBytes; n++) out.write(~bits[n]);
+            int[] c = columns(bits, rowBytes, y, rows);
+            if (c == null) continue;
+            text(out, "GW" + c[0] * 8 + "," + y + "," + (c[1] - c[0] + 1) + "," + rows + ",");
+            for (int r = y; r < y + rows; r++)
+                for (int x = c[0]; x <= c[1]; x++) out.write(~bits[r * rowBytes + x]);
             text(out, "\n");
         }
         text(out, "P" + copies + "\n");
         return out.toByteArray();
+    }
+
+    /** Satu baris heksadesimal dalam format terkompresi ZPL. */
+    static String compress(String line) {
+        int end = line.length();
+        String tail = "";
+        char last = line.charAt(end - 1);
+        if (last == '0' || last == 'F') {
+            while (end > 0 && line.charAt(end - 1) == last) end--;
+            tail = last == '0' ? "," : "!";
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < end; ) {
+            char c = line.charAt(i);
+            int run = 1;
+            while (i + run < end && line.charAt(i + run) == c) run++;
+            i += run;
+            if (run > 1) {
+                for (; run >= 400; run -= 400) out.append('z');
+                if (run >= 20) out.append((char) ('g' + run / 20 - 1));
+                if (run % 20 > 0) out.append((char) ('G' + run % 20 - 1));
+            }
+            out.append(c);
+        }
+        return out.append(tail).toString();
+    }
+
+    /** Kolom byte pertama dan terakhir yang berisi titik hitam, atau null jika kosong. */
+    private static int[] columns(byte[] bits, int rowBytes, int y, int rows) {
+        int first = rowBytes, last = -1;
+        for (int r = y; r < y + rows; r++)
+            for (int x = 0; x < rowBytes; x++)
+                if (bits[r * rowBytes + x] != 0) {
+                    first = Math.min(first, x);
+                    last = Math.max(last, x);
+                }
+        return last < 0 ? null : new int[]{first, last};
     }
 
     private static boolean blank(byte[] bits, int from, int length) {

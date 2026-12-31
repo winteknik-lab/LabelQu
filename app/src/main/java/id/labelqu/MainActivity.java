@@ -19,6 +19,8 @@ import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
     private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
@@ -28,7 +30,10 @@ public class MainActivity extends Activity {
 
     private int screen = HOME, backTo = HOME;
     private LabelView editor, doc, active;
-    private byte[] pendingJob;
+    private Runnable pendingPrint; // dijalankan setelah izin USB diberikan
+    private final AtomicBoolean printing = new AtomicBoolean();
+    private BluetoothSocket socket; // dibiarkan terbuka agar cetakan berikutnya langsung jalan
+    private String socketAddress;
 
     // Dokumen yang sedang dicetak (PDF atau gambar)
     private Uri docUri;
@@ -46,8 +51,10 @@ public class MainActivity extends Activity {
         @Override public void onReceive(Context c, Intent intent) {
             UsbDevice d = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
             boolean ok = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
-            if (ok && d != null && pendingJob != null) sendUsb(d, pendingJob);
-            else toast("Izin USB ditolak");
+            Runnable next = pendingPrint;
+            pendingPrint = null;
+            if (!ok) toast("Izin USB ditolak");
+            else if (next != null) next.run();
         }
     };
 
@@ -105,6 +112,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(usbReceiver);
+        closeSocket();
         super.onDestroy();
     }
 
@@ -206,7 +214,7 @@ public class MainActivity extends Activity {
         p.setTextSize(48);
         c.drawText("LabelQu " + LANGUAGES[settings().getInt("lang", 0)], 24, 90, p);
         c.drawRect(24, 130, 376, 190, p);
-        send(job(b, 50, 30, 1));
+        print(1, p2 -> job(b, 50, 30, 1));
     }
 
     private byte[] job(Bitmap b, int widthMm, int heightMm, int n) {
@@ -218,10 +226,6 @@ public class MainActivity extends Activity {
         if (language == 1) return Tspl.zpl(px, w, h, paper, n, threshold);
         if (language == 2) return Tspl.epl(px, w, h, paper, n, threshold);
         return Tspl.job(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
-    }
-
-    private void send(byte[] job) {
-        if (useBluetooth()) printBluetooth(job); else printUsb(job);
     }
 
     private void showTemplates() {
@@ -612,17 +616,8 @@ public class MainActivity extends Activity {
     private void startPrint(LabelView view, int pages) {
         boolean isDoc = view == doc;
         int n = copies;
-        toast("Menyiapkan " + pages + " halaman...");
-        new Thread(() -> {
-            try {
-                ByteArrayOutputStream all = new ByteArrayOutputStream();
-                for (int p = 0; p < pages; p++) {
-                    Bitmap b = isDoc ? doc.render(docItem, pageItem(p)) : view.render();
-                    all.write(job(b, view.widthMm, view.heightMm, n));
-                }
-                runOnUiThread(() -> send(all.toByteArray()));
-            } catch (Exception | OutOfMemoryError e) { toast("Gagal menyiapkan: " + e.getMessage()); }
-        }).start();
+        print(pages, p -> job(isDoc ? doc.render(docItem, pageItem(p)) : view.render(),
+                view.widthMm, view.heightMm, n));
     }
 
     private Bitmap monochrome(Bitmap b) {
@@ -852,47 +847,147 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private void printUsb(byte[] job) {
-        UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
-        UsbDevice d = usbPrinter();
-        if (d == null) { toast("Printer USB tidak ditemukan. Cek kabel OTG dan daya printer."); return; }
-        pendingJob = job;
-        if (m.hasPermission(d)) sendUsb(d, job);
-        else {
-            int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-            m.requestPermission(d, PendingIntent.getBroadcast(this, 0,
-                    new Intent(USB_PERMISSION).setPackage(getPackageName()), flags));
+    private interface Source { byte[] page(int p) throws Exception; }
+    private interface Sink extends Closeable { void write(byte[] data) throws IOException; }
+
+    /** Halaman berikutnya disiapkan sambil halaman sekarang dikirim. */
+    @SuppressWarnings("MissingPermission")
+    private void print(int pages, Source source) {
+        UsbDevice usb = null;
+        BluetoothAdapter adapter = null;
+        String address = settings().getString("btAddress", null);
+        if (useBluetooth()) {
+            adapter = bluetoothReady();
+            if (adapter == null) return;
+            if (address == null) { toast("Pilih printer dulu di Koneksi printer"); return; }
+        } else {
+            UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+            usb = usbPrinter();
+            if (usb == null) { toast("Printer USB tidak ditemukan. Cek kabel OTG dan daya printer."); return; }
+            if (!m.hasPermission(usb)) {
+                pendingPrint = () -> print(pages, source);
+                int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+                m.requestPermission(usb, PendingIntent.getBroadcast(this, 0,
+                        new Intent(USB_PERMISSION).setPackage(getPackageName()), flags));
+                return;
+            }
         }
+        if (!printing.compareAndSet(false, true)) { toast("Masih mencetak"); return; }
+
+        AtomicBoolean stop = new AtomicBoolean();
+        AlertDialog progress = new AlertDialog.Builder(this).setTitle("Mencetak")
+                .setMessage("Menyambungkan...").setCancelable(false)
+                .setNegativeButton("Batal", (d, w) -> stop.set(true)).show();
+        BlockingQueue<Object> ready = new ArrayBlockingQueue<>(2);
+        new Thread(() -> {
+            try {
+                for (int p = 0; p < pages && !stop.get(); p++) {
+                    byte[] data = source.page(p);
+                    while (!stop.get() && !ready.offer(data, 200, TimeUnit.MILLISECONDS)) { }
+                }
+            } catch (Exception | OutOfMemoryError e) { ready.offer(e); }
+        }).start();
+
+        UsbDevice device = usb;
+        BluetoothAdapter bt = adapter;
+        new Thread(() -> {
+            long start = SystemClock.elapsedRealtime();
+            int done = 0, bytes = 0;
+            try (Sink sink = bt != null ? bluetoothSink(bt, address) : usbSink(device)) {
+                while (done < pages && !stop.get()) {
+                    Object next = ready.poll(200, TimeUnit.MILLISECONDS);
+                    if (next == null) continue;
+                    if (next instanceof Throwable) throw new IOException(String.valueOf(((Throwable) next).getMessage()));
+                    String message = "Mengirim halaman " + (done + 1) + " dari " + pages;
+                    runOnUiThread(() -> progress.setMessage(message));
+                    sink.write((byte[]) next);
+                    bytes += ((byte[]) next).length;
+                    done++;
+                }
+                toast(done + " halaman, " + bytes / 1024 + " KB, "
+                        + (SystemClock.elapsedRealtime() - start) / 1000 + " detik");
+            } catch (IOException | InterruptedException e) {
+                closeSocket();
+                toast("Gagal setelah " + done + " halaman: " + e.getMessage());
+            } finally {
+                stop.set(true);
+                printing.set(false);
+                runOnUiThread(progress::dismiss);
+            }
+        }).start();
     }
 
-    private void sendUsb(UsbDevice d, byte[] job) {
-        pendingJob = null;
-        new Thread(() -> {
-            UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
-            UsbInterface face = printerInterface(d);
-            UsbEndpoint out = null;
-            for (int i = 0; face != null && i < face.getEndpointCount(); i++) {
-                UsbEndpoint e = face.getEndpoint(i);
-                if (e.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK
-                        && e.getDirection() == UsbConstants.USB_DIR_OUT) out = e;
-            }
-            UsbDeviceConnection c = out == null ? null : m.openDevice(d);
-            if (c == null) { toast("Tidak bisa membuka printer"); return; }
-            try {
-                if (!c.claimInterface(face, true)) { toast("Printer sedang dipakai"); return; }
+    private Sink usbSink(UsbDevice d) throws IOException {
+        UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+        UsbInterface face = printerInterface(d);
+        UsbEndpoint found = null;
+        for (int i = 0; face != null && i < face.getEndpointCount(); i++) {
+            UsbEndpoint e = face.getEndpoint(i);
+            if (e.getType() == UsbConstants.USB_ENDPOINT_XFER_BULK
+                    && e.getDirection() == UsbConstants.USB_DIR_OUT) found = e;
+        }
+        UsbEndpoint out = found;
+        UsbDeviceConnection c = out == null ? null : m.openDevice(d);
+        if (c == null) throw new IOException("Tidak bisa membuka printer");
+        if (!c.claimInterface(face, true)) {
+            c.close();
+            throw new IOException("Printer sedang dipakai");
+        }
+        return new Sink() {
+            @Override public void write(byte[] data) throws IOException {
                 int sent = 0;
-                while (sent < job.length) {
-                    int n = c.bulkTransfer(out, job, sent, Math.min(4096, job.length - sent), 30000);
-                    if (n <= 0) { toast("Pengiriman USB gagal"); return; }
+                while (sent < data.length) {
+                    int n = c.bulkTransfer(out, data, sent, Math.min(16384, data.length - sent), 30000);
+                    if (n <= 0) throw new IOException("Pengiriman USB gagal");
                     sent += n;
                 }
-                SystemClock.sleep(500);
-                toast("Terkirim " + job.length / 1024 + " KB ke printer");
-            } finally {
+            }
+            @Override public void close() {
+                SystemClock.sleep(300);
                 c.releaseInterface(face);
                 c.close();
             }
-        }).start();
+        };
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private synchronized OutputStream connect(BluetoothAdapter a, String address) throws IOException {
+        if (socket == null || !socket.isConnected() || !address.equals(socketAddress)) {
+            closeSocket();
+            socket = a.getRemoteDevice(address).createRfcommSocketToServiceRecord(
+                    UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"));
+            socketAddress = address;
+            socket.connect();
+        }
+        return socket.getOutputStream();
+    }
+
+    private synchronized void closeSocket() {
+        if (socket == null) return;
+        try { socket.close(); }
+        catch (IOException ignored) { } // sambungan memang akan dibuang
+        socket = null;
+    }
+
+    private Sink bluetoothSink(BluetoothAdapter a, String address) throws IOException {
+        connect(a, address);
+        return new Sink() {
+            private boolean first = true;
+            @Override public void write(byte[] data) throws IOException {
+                try { send(connect(a, address), data); }
+                catch (IOException e) {
+                    if (!first) throw e;
+                    closeSocket(); // sambungan lama sudah putus: sambungkan ulang sekali
+                    send(connect(a, address), data);
+                }
+                first = false;
+            }
+            private void send(OutputStream out, byte[] data) throws IOException {
+                out.write(data);
+                out.flush();
+            }
+            @Override public void close() { } // socket tetap terbuka
+        };
     }
 
     private BluetoothAdapter bluetoothReady() {
@@ -919,27 +1014,6 @@ public class MainActivity extends Activity {
             settings().edit().putString("btAddress", list.get(n).getAddress()).putString("btName", names[n]).apply();
             showConnection();
         }).show();
-    }
-
-    @SuppressWarnings("MissingPermission")
-    private void printBluetooth(byte[] job) {
-        BluetoothAdapter a = bluetoothReady();
-        if (a == null) return;
-        String address = settings().getString("btAddress", null);
-        if (address == null) { toast("Pilih printer dulu di Koneksi printer"); return; }
-        new Thread(() -> {
-            UUID spp = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
-            try (BluetoothSocket s = a.getRemoteDevice(address).createRfcommSocketToServiceRecord(spp)) {
-                s.connect();
-                OutputStream out = s.getOutputStream();
-                for (int sent = 0; sent < job.length; sent += 1024) {
-                    out.write(job, sent, Math.min(1024, job.length - sent));
-                    out.flush();
-                }
-                SystemClock.sleep(2000 + job.length / 8); // sekitar 8 KB per detik
-                toast("Terkirim " + job.length / 1024 + " KB ke printer");
-            } catch (IOException e) { toast("Bluetooth gagal: " + e.getMessage()); }
-        }).start();
     }
 
     // ================= Bantuan tampilan =================
