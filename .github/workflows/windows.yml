@@ -1,0 +1,28 @@
+name: Build Windows
+on:
+  push:
+    paths: ['windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '8.0.x' }
+      - run: dotnet publish windows/LabelQu.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out
+      - name: Uji mandiri
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory test | Out-Null
+          $p = Start-Process out/LabelQu.exe -ArgumentList '--selftest', (Resolve-Path test) -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'Uji mandiri macet' }
+          if (Test-Path test/selftest.log) { Get-Content test/selftest.log }
+          if ($p.ExitCode -ne 0) { throw "Uji mandiri gagal ($($p.ExitCode))" }
+      - name: Terbitkan
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "windows-1.0.${{ github.run_number }}" out/LabelQu.exe test/tampilan.png --title "LabelQu Windows 1.0.${{ github.run_number }}" --notes "Windows 10/11 64-bit" --latest=false
