@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="56dp" android:height="56dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- lembar dokumen dengan sudut terlipat -->
+    <path android:pathData="M5,2h10l5,5v15H4V2zM14.5,2.5v5h5" android:strokeColor="#FFD32F2F" android:strokeWidth="1.4" android:strokeLineJoin="round" />
+    <!-- huruf P D F -->
+    <path android:pathData="M6.5,17.5v-5h1.6a1.4,1.4 0,0 1,0 2.8H6.5M10.6,12.5v5h0.9a2.5,2.5 0,0 0,0 -5zM15.4,17.5v-5h2.6M15.4,15h2" android:strokeColor="#FFD32F2F" android:strokeWidth="1.1" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
     private static final String USB_PERMISSION = "id.labelqu.USB_PERMISSION";
-    private static final int ACCENT = 0xFF0F766E, SOFT = 0xFFE6F2F0, BG = 0xFFF4F6F6;
+    private static final int ACCENT = 0xFF0F766E, SOFT = 0xFFE6F2F0, BG = 0xFFF4F6F6, PAPER_BACK = 0xFFB9C1C1;
     private static final int HOME = 0, EDITOR = 1, DOC = 2, PRINT = 3, TEMPLATES = 4, MINE = 5, CONNECT = 6;
     private static final String[] LANGUAGES = {"TSPL", "ZPL", "EPL"};
 
@@ -66,6 +66,8 @@ public class MainActivity extends Activity {
         editor = new LabelView(this);
         doc = new LabelView(this);
         doc.heightFraction = 0.42f;
+        doc.setBackgroundColor(PAPER_BACK);
+        editor.setBackgroundColor(PAPER_BACK);
         restoreLayout();
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -169,33 +171,37 @@ public class MainActivity extends Activity {
         header.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
         TextView title = text("LabelQu", 24, Color.WHITE, true);
         title.setPadding(dp(12), 0, 0, 0);
+        title.setOnClickListener(v -> about());
+        logo.setOnClickListener(v -> about());
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(printerChip(), new LinearLayout.LayoutParams(-2, dp(44)));
         page.addView(header);
 
         LinearLayout body = column();
         body.setPadding(dp(8), dp(8), dp(8), dp(8));
-        row(body, tile("🏷", "Templat baru", v -> { editor.clear(); showEditor(); }),
-                  tile("⚡", "Label cepat", v -> quickLabel()),
-                  tile("📄", "Cetak PDF", v -> pick("application/pdf", 2)),
-                  tile("🖼", "Cetak gambar", v -> pick("image/*", 1)));
-        row(body, button("⚙ Koneksi printer: " + printerStatus(), v -> showConnection()));
-
-        TextView recent = text("Baru dibuka", 18, Color.BLACK, true);
-        recent.setPadding(dp(8), dp(20), 0, dp(8));
-        body.addView(recent);
-        List<String[]> list = recents();
-        if (list.isEmpty()) body.addView(text("   Belum ada berkas.", 14, Color.GRAY, false));
-        for (String[] r : list) {
-            TextView item = text("📄  " + r[1], 15, Color.BLACK, false);
-            item.setPadding(dp(16), dp(14), dp(16), dp(14));
-            item.setBackground(round(Color.WHITE, 12));
-            item.setOnClickListener(v -> openDocument(Uri.parse(r[0]), true));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
-            body.addView(item, lp);
-        }
+        tileRow(body, tile("🏷", "Templat baru", v -> { editor.clear(); showEditor(); }),
+                      tile("⚡", "Label cepat", v -> quickLabel()));
+        TextView pdf = tile("", "Cetak PDF", v -> pick("application/pdf", 2));
+        pdf.setText("Cetak PDF");
+        pdf.setTextColor(0xFFD32F2F);
+        pdf.setTypeface(Typeface.DEFAULT_BOLD);
+        pdf.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_pdf, 0, 0);
+        pdf.setCompoundDrawablePadding(dp(10));
+        pdf.setPadding(dp(8), dp(36), dp(8), dp(8));
+        pdf.setGravity(Gravity.CENTER_HORIZONTAL);
+        tileRow(body, pdf, tile("🖼", "Cetak gambar", v -> pick("image/*", 1)));
         finishTab(page, body);
+    }
+
+    private void about() {
+        String version = "?";
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            version = info.versionName + " (build " + info.versionCode + ")";
+        } catch (PackageManager.NameNotFoundException ignored) { } // paket sendiri selalu ada
+        new AlertDialog.Builder(this).setTitle("LabelQu")
+                .setMessage("Versi " + version + "\nCetak label dan resi ke printer thermal.")
+                .setPositiveButton("OK", null).show();
     }
 
     // ================= Koneksi printer =================
@@ -321,15 +327,12 @@ public class MainActivity extends Activity {
         LinearLayout body = column();
         body.setPadding(dp(12), dp(12), dp(12), dp(12));
         body.addView(button("Tanda Air Saya", v -> watermarks()));
-        body.addView(button("Hapus riwayat berkas", v -> {
-            getSharedPreferences("recent", 0).edit().clear().apply();
-            toast("Riwayat dihapus");
-        }));
         finishTab(page, body);
     }
 
     private void finishTab(LinearLayout page, LinearLayout body) {
         ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout nav = new LinearLayout(this);
@@ -471,7 +474,6 @@ public class MainActivity extends Activity {
             doc.items.add(0, docItem);
             doc.selected = null;
             applyEdits();
-            remember(uri, name);
             showDoc();
         } catch (Exception e) { toast("Gagal membuka berkas: " + e.getMessage()); }
     }
@@ -658,7 +660,8 @@ public class MainActivity extends Activity {
         ImageView preview = new ImageView(this);
         preview.setAdjustViewBounds(true);
         preview.setMaxHeight(getResources().getDisplayMetrics().heightPixels * 2 / 5);
-        preview.setBackgroundColor(Color.WHITE);
+        preview.setBackgroundColor(PAPER_BACK);
+        preview.setPadding(dp(8), dp(8), dp(8), dp(8));
         try {
             preview.setImageBitmap(monochrome(from == DOC ? soften(doc.render(docItem, pageItem(previewPage))) : view.render()));
         } catch (IOException e) { toast("Halaman gagal dibuka"); }
@@ -847,23 +850,6 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { } // nama hanya untuk tampilan
         String last = uri.getLastPathSegment();
         return last == null ? "berkas" : last;
-    }
-
-    private List<String[]> recents() {
-        List<String[]> list = new ArrayList<>();
-        for (String line : getSharedPreferences("recent", 0).getString("list", "").split("\n")) {
-            String[] p = line.split("\t", 2);
-            if (p.length == 2) list.add(p);
-        }
-        return list;
-    }
-
-    private void remember(Uri uri, String name) {
-        StringBuilder s = new StringBuilder(uri + "\t" + name.replace('\n', ' '));
-        int n = 1;
-        for (String[] r : recents())
-            if (!r[0].equals(uri.toString()) && n++ < 8) s.append('\n').append(r[0]).append('\t').append(r[1]);
-        getSharedPreferences("recent", 0).edit().putString("list", s.toString()).apply();
     }
 
     private Bitmap readImage(Uri uri) throws IOException {
@@ -1373,12 +1359,25 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private View tile(String icon, String label, View.OnClickListener l) {
-        TextView t = text(icon + "\n" + label, 13, Color.DKGRAY, false);
+    private void tileRow(LinearLayout root, View left, View right) {
+        LinearLayout r = new LinearLayout(this);
+        for (View v : new View[]{left, right}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+            lp.setMargins(dp(6), dp(6), dp(6), dp(6));
+            r.addView(v, lp);
+        }
+        root.addView(r, new LinearLayout.LayoutParams(-1, 0, 1)); // mengisi sisa layar
+    }
+
+    private TextView tile(String icon, String label, View.OnClickListener l) {
+        android.text.SpannableString s = new android.text.SpannableString(icon + "\n" + label);
+        s.setSpan(new android.text.style.RelativeSizeSpan(2.4f), 0, icon.length(), 0);
+        TextView t = text("", 18, Color.DKGRAY, false);
+        t.setText(s);
         t.setGravity(Gravity.CENTER);
         t.setBackground(round(Color.WHITE, 16));
-        t.setPadding(dp(4), dp(16), dp(4), dp(16));
-        t.setLines(4);
+        t.setPadding(dp(8), dp(8), dp(8), dp(8));
+        t.setMinHeight(dp(140));
         t.setOnClickListener(l);
         return t;
     }
