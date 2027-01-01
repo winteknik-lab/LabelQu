@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
         editor = new LabelView(this);
         doc = new LabelView(this);
         doc.heightFraction = 0.42f;
+        doc.turned = editor.turned = landscape();
         doc.setBackgroundColor(PAPER_BACK);
         editor.setBackgroundColor(PAPER_BACK);
         restoreLayout();
@@ -101,7 +102,7 @@ public class MainActivity extends Activity {
 
     // Ukuran dan posisi tiap tanda air diingat terpisah untuk tiap ukuran media.
     private static String placeKey(LabelView view, LabelView.Item i) {
-        return view.widthMm + "x" + view.heightMm + "|" + i.data.hashCode() + "_" + i.data.length();
+        return view.dotsW() / 8 + "x" + view.dotsH() / 8 + "|" + i.data.hashCode() + "_" + i.data.length();
     }
 
     private void rememberLogos(LabelView view) {
@@ -253,6 +254,13 @@ public class MainActivity extends Activity {
         for (int s = 0; s < speeds.length; s++) if (speeds[s] == settings().getInt("speed", 5)) selectedSpeed = s;
         body.addView(segment(new String[]{"Bawaan", "3", "4", "5", "6"}, selectedSpeed, n -> {
             settings().edit().putInt("speed", speeds[n]).apply();
+            showConnection();
+        }));
+
+        body.addView(heading("Orientasi kertas"));
+        body.addView(pictures(new String[]{"Potrait", "Landscape"},
+                new int[]{R.drawable.ic_dir1, R.drawable.ic_landscape}, landscape() ? 1 : 0, n -> {
+            setLandscape(n == 1);
             showConnection();
         }));
 
@@ -493,8 +501,38 @@ public class MainActivity extends Activity {
 
     private boolean landscape() { return settings().getBoolean("landscape", false); }
 
+    /** Memutar kertas, bukan resi: resi tetap tegak, tanda air tetap di tempat yang sama pada resi. */
+    private void setLandscape(boolean on) {
+        if (landscape() == on) return;
+        rememberLogos(doc);
+        rememberLogos(editor);
+        settings().edit().putBoolean("landscape", on).apply();
+        boolean page = docItem != null && docItem.image != null;
+        int oldX = page ? docItem.x : 0, oldY = page ? docItem.y : 0, oldW = page ? docItem.w : 0;
+        doc.turned = editor.turned = on;
+        if (page) fit(doc, docItem);
+        for (LabelView view : new LabelView[]{doc, editor}) {
+            for (LabelView.Item i : view.items) {
+                if (i.locked) continue;
+                if (i.type.equals("LOGO")) {
+                    if (view == doc && page) { // posisi relatif terhadap resi
+                        float f = docItem.w / (float) oldW;
+                        i.x = docItem.x + Math.round((i.x - oldX) * f);
+                        i.y = docItem.y + Math.round((i.y - oldY) * f);
+                        i.w = Math.max(1, Math.round(i.w * f));
+                        i.h = Math.max(1, Math.round(i.h * f));
+                    }
+                    restoreLogo(view, i); // ukuran yang pernah diatur lebih diutamakan
+                }
+                i.x = Math.max(0, Math.min(i.x, view.dotsW() - i.w));
+                i.y = Math.max(0, Math.min(i.y, view.dotsH() - i.h));
+            }
+            view.requestLayout();
+            view.invalidate();
+        }
+    }
+
     private Bitmap transform(Bitmap b) {
-        if (landscape()) b = rotate(b, 90);
         if (cropMode == 1) b = trim(b);
         else if (cropMode == 2) b = cut(b, cropBox);
         return b;
@@ -539,22 +577,12 @@ public class MainActivity extends Activity {
         body.addView(heading("Potong"));
         body.addView(segment(new String[]{"Tidak", "Otomatis", "✂ Manual"}, cropMode, n -> {
             if (n < 2) { cropMode = n; applyEdits(); showDoc(); }
-            else cropDialog(landscape() ? rotate(raw, 90) : raw, box -> {
+            else cropDialog(raw, box -> {
                 cropBox = box;
                 cropMode = 2;
                 applyEdits();
                 showDoc();
             });
-        }));
-
-        body.addView(heading("Orientasi"));
-        body.addView(pictures(new String[]{"Potrait", "Landscape"},
-                new int[]{R.drawable.ic_dir1, R.drawable.ic_landscape}, landscape() ? 1 : 0, n -> {
-            if (landscape() == (n == 1)) return;
-            settings().edit().putBoolean("landscape", n == 1).apply();
-            if (cropMode == 2) cropMode = 0; // kotak potong lama tidak cocok lagi
-            applyEdits();
-            showDoc();
         }));
 
         int threshold = settings().getInt("threshold", 180);
@@ -752,12 +780,16 @@ public class MainActivity extends Activity {
         return i;
     }
 
+    private static Bitmap upright(LabelView view, Bitmap b) {
+        return view.turned ? rotate(b, 90) : b;
+    }
+
     private void startPrint(LabelView view, int pages) {
         boolean isDoc = view == doc;
         int n = copies;
         int[] chosen = Pages.parse(isDoc ? pageRange : "", pages);
         int side = printSide();
-        print(chosen.length, p -> job(isDoc ? soften(doc.render(docItem, printItem(chosen[p], side))) : view.render(),
+        print(chosen.length, p -> job(upright(view, isDoc ? soften(doc.render(docItem, printItem(chosen[p], side))) : view.render()),
                 view.widthMm, view.heightMm, n));
     }
 

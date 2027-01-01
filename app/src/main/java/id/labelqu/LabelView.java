@@ -39,8 +39,10 @@ public class LabelView extends View {
 
     public LabelView(Context c) { super(c); }
 
-    int dotsW() { return widthMm * 8; }
-    int dotsH() { return heightMm * 8; }
+    boolean turned; // kertas landscape: kanvas diputar, ukuran mm tetap ukuran kertas di printer
+
+    int dotsW() { return (turned ? heightMm : widthMm) * 8; }
+    int dotsH() { return (turned ? widthMm : heightMm) * 8; }
 
     void add(Item i) { items.add(i); selected = i; invalidate(); }
 
