@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
     private String docName = "";
     private boolean docPdf;
     private String pageRange = ""; // kosong = semua halaman
-    private int docPages = 1, rotation = 0, cropMode = 0; // 0 tidak, 1 otomatis, 2 manual
+    private int docPages = 1, cropMode = 0; // 0 tidak, 1 otomatis, 2 manual
     private RectF cropBox = new RectF(0, 0, 1, 1);
     private Bitmap raw; // halaman pertama sebelum disunting
     private LabelView.Item docItem;
@@ -256,6 +256,13 @@ public class MainActivity extends Activity {
             showConnection();
         }));
 
+        body.addView(heading("Arah cetak"));
+        body.addView(pictures(new String[]{"Arah 1", "Arah 2"},
+                new int[]{R.drawable.ic_dir1, R.drawable.ic_dir2}, settings().getInt("direction", 0), n -> {
+            settings().edit().putInt("direction", n).apply();
+            showConnection();
+        }));
+
         body.addView(heading("Status: " + printerStatus()));
         body.addView(button("Cetak tes", v -> testPrint()));
         ScrollView scroll = new ScrollView(this);
@@ -280,6 +287,12 @@ public class MainActivity extends Activity {
         int w = b.getWidth(), h = b.getHeight();
         int[] px = new int[w * h];
         b.getPixels(px, 0, w, 0, 0, w, h);
+        if (settings().getInt("direction", 0) == 1) // arah 2: diputar 180 derajat
+            for (int a = 0, z = px.length - 1; a < z; a++, z--) {
+                int swap = px[a];
+                px[a] = px[z];
+                px[z] = swap;
+            }
         int paper = settings().getInt("paper", 0), threshold = settings().getInt("threshold", 180);
         int language = language();
         if (language == 1) return withSpeed("^XA^PR", "^XZ\r\n", Tspl.zpl(px, w, h, paper, n, threshold));
@@ -467,7 +480,6 @@ public class MainActivity extends Activity {
             docPages = pages;
             pageRange = "";
             raw = first;
-            rotation = 0;
             cropMode = 0;
             doc.items.remove(docItem); // tanda air tetap dipakai untuk berkas berikutnya
             docItem = new LabelView.Item("IMAGE", "", 1, 1);
@@ -479,8 +491,10 @@ public class MainActivity extends Activity {
         } catch (Exception e) { toast("Gagal membuka berkas: " + e.getMessage()); }
     }
 
+    private boolean landscape() { return settings().getBoolean("landscape", false); }
+
     private Bitmap transform(Bitmap b) {
-        if (rotation != 0) b = rotate(b, rotation);
+        if (landscape()) b = rotate(b, 90);
         if (cropMode == 1) b = trim(b);
         else if (cropMode == 2) b = cut(b, cropBox);
         return b;
@@ -525,7 +539,7 @@ public class MainActivity extends Activity {
         body.addView(heading("Potong"));
         body.addView(segment(new String[]{"Tidak", "Otomatis", "✂ Manual"}, cropMode, n -> {
             if (n < 2) { cropMode = n; applyEdits(); showDoc(); }
-            else cropDialog(rotation != 0 ? rotate(raw, rotation) : raw, box -> {
+            else cropDialog(landscape() ? rotate(raw, 90) : raw, box -> {
                 cropBox = box;
                 cropMode = 2;
                 applyEdits();
@@ -533,10 +547,12 @@ public class MainActivity extends Activity {
             });
         }));
 
-        body.addView(heading("Memutar"));
-        body.addView(segment(new String[]{"0°", "90°", "180°", "270°"}, rotation / 90, n -> {
-            rotation = n * 90;
-            if (cropMode == 2) cropMode = 0;
+        body.addView(heading("Orientasi"));
+        body.addView(pictures(new String[]{"Potrait", "Landscape"},
+                new int[]{R.drawable.ic_dir1, R.drawable.ic_landscape}, landscape() ? 1 : 0, n -> {
+            if (landscape() == (n == 1)) return;
+            settings().edit().putBoolean("landscape", n == 1).apply();
+            if (cropMode == 2) cropMode = 0; // kotak potong lama tidak cocok lagi
             applyEdits();
             showDoc();
         }));
@@ -1381,6 +1397,29 @@ public class MainActivity extends Activity {
         t.setMinHeight(dp(140));
         t.setOnClickListener(l);
         return t;
+    }
+
+    /** Pilihan bergambar berdampingan; yang terpilih diberi warna. */
+    private View pictures(String[] labels, int[] icons, int selected, Choice choice) {
+        LinearLayout l = new LinearLayout(this);
+        for (int n = 0; n < labels.length; n++) {
+            int index = n;
+            boolean on = n == selected;
+            TextView t = text(labels[n], 14, on ? Color.WHITE : Color.BLACK, on);
+            android.graphics.drawable.Drawable picture = getDrawable(icons[n]).mutate();
+            picture.setTint(on ? Color.WHITE : Color.DKGRAY);
+            picture.setBounds(0, 0, dp(56), dp(56));
+            t.setCompoundDrawables(null, picture, null, null);
+            t.setCompoundDrawablePadding(dp(6));
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(dp(8), dp(12), dp(8), dp(12));
+            t.setBackground(round(on ? ACCENT : Color.WHITE, 12));
+            t.setOnClickListener(v -> choice.pick(index));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            l.addView(t, lp);
+        }
+        return l;
     }
 
     private View segment(String[] options, int selected, Choice choice) {

@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="56dp" android:height="56dp" android:viewportWidth="24" android:viewportHeight="24">
+    <group android:pivotX="12" android:pivotY="12" android:rotation="0">
+        <path android:pathData="M2,5h20v14H2z" android:strokeColor="#FF000000" android:strokeWidth="1.4" android:strokeLineJoin="round" />
+        <!-- sketsa gunung dan matahari -->
+        <path android:pathData="M5,16l5,-6.5 3,4 2,-2.5 4,5zM16.2,8.5a1.3,1.3 0,1 0,2.6 0a1.3,1.3 0,1 0,-2.6 0z" android:strokeColor="#FF000000" android:strokeWidth="1.2" android:strokeLineJoin="round" android:strokeLineCap="round" />
+    </group>
+</vector>
