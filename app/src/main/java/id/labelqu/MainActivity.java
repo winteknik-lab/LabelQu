@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (screen == PRINT) { if (backTo == DOC) showDoc(); else showEditor(); }
+        else if (screen == CONNECT && connectFromPrint) showPrint(backTo);
         else if (screen != HOME) showHome();
         else super.onBackPressed();
     }
@@ -184,10 +185,14 @@ public class MainActivity extends Activity {
         return (usbPrinter() != null ? "USB siap" : "USB tidak terhubung") + " · " + language;
     }
 
+    /** Benar bila layar koneksi dibuka dari Pengaturan cetak, agar OK kembali ke sana. */
+    private boolean connectFromPrint;
+
     private void showConnection() {
+        if (screen != CONNECT) connectFromPrint = screen == PRINT;
         screen = CONNECT;
         LinearLayout page = column();
-        page.addView(bar("Koneksi printer", this::showHome));
+        page.addView(bar("Koneksi printer", this::onBackPressed));
         LinearLayout body = column();
         body.setPadding(dp(12), dp(12), dp(12), dp(12));
         body.addView(heading("Sambungan"));
@@ -212,6 +217,7 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (connectFromPrint) page.addView(button("OK", v -> onBackPressed()));
         setContentView(page);
     }
 
@@ -626,7 +632,7 @@ public class MainActivity extends Activity {
                       button("›", v -> { if (previewPage < pages - 1) { previewPage++; showPrint(from); } }));
         }
 
-        body.addView(heading("Printer: " + printerStatus()));
+        body.addView(button("⚙ Printer: " + printerStatus() + "  ›", v -> showConnection()));
 
         if (pages > 1) {
             body.addView(heading("Halaman yang dicetak"));
