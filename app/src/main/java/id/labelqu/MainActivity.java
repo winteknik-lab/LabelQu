@@ -86,6 +86,8 @@ public class MainActivity extends Activity {
 
     /** Menyimpan ukuran kertas serta posisi tanda air pada layar cetak (tanpa halaman resi). */
     private void saveLayout() {
+        rememberLogos(doc);
+        rememberLogos(editor);
         List<LabelView.Item> all = new ArrayList<>(doc.items);
         for (Iterator<LabelView.Item> it = doc.items.iterator(); it.hasNext(); )
             if (!it.next().type.equals("LOGO")) it.remove();
@@ -93,6 +95,28 @@ public class MainActivity extends Activity {
         catch (Exception e) { toast("Tanda air gagal disimpan"); }
         doc.items.clear();
         doc.items.addAll(all);
+    }
+
+    // Ukuran dan posisi tiap tanda air diingat terpisah untuk tiap ukuran media.
+    private static String placeKey(LabelView view, LabelView.Item i) {
+        return view.widthMm + "x" + view.heightMm + "|" + i.data.hashCode() + "_" + i.data.length();
+    }
+
+    private void rememberLogos(LabelView view) {
+        SharedPreferences.Editor save = getSharedPreferences("places", 0).edit();
+        for (LabelView.Item i : view.items)
+            if (i.type.equals("LOGO")) save.putString(placeKey(view, i), i.x + "," + i.y + "," + i.w + "," + i.h);
+        save.apply();
+    }
+
+    private void restoreLogo(LabelView view, LabelView.Item i) {
+        String place = getSharedPreferences("places", 0).getString(placeKey(view, i), null);
+        if (place == null) return; // belum pernah diatur untuk media ini
+        String[] p = place.split(",");
+        i.x = Integer.parseInt(p[0]);
+        i.y = Integer.parseInt(p[1]);
+        i.w = Integer.parseInt(p[2]);
+        i.h = Integer.parseInt(p[3]);
     }
 
     private void restoreLayout() {
@@ -386,6 +410,7 @@ public class MainActivity extends Activity {
     }
 
     private void removeSelected() {
+        rememberLogos(active); // agar ukurannya kembali saat dipakai lagi
         if (active.selected == null) { toast("Ketuk elemen yang mau dihapus"); return; }
         active.items.remove(active.selected);
         active.selected = null;
@@ -594,8 +619,10 @@ public class MainActivity extends Activity {
 
     private void setSize(int w, int h) {
         if (w < 10 || w > 104 || h < 10 || h > 300) { toast("Lebar 10-104, tinggi 10-300"); return; }
+        rememberLogos(active); // simpan dulu untuk media lama
         active.widthMm = w;
         active.heightMm = h;
+        for (LabelView.Item i : active.items) if (i.type.equals("LOGO")) restoreLogo(active, i);
         if (active == doc && docItem != null) fit(doc, docItem);
         active.requestLayout();
         active.invalidate();
@@ -778,6 +805,7 @@ public class MainActivity extends Activity {
         i.fade = settings().getInt("opacity", 16);
         i.x = (active.dotsW() - i.w) / 2;
         i.y = active.dotsH() - i.h - 16;
+        restoreLogo(active, i);
         active.add(i);
     }
 
