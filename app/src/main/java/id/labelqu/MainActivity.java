@@ -181,14 +181,15 @@ public class MainActivity extends Activity {
         body.setPadding(dp(8), dp(8), dp(8), dp(8));
         tileRow(body, tile("🏷", "Templat baru", v -> { editor.clear(); showEditor(); }),
                       tile("⚡", "Label cepat", v -> quickLabel()));
-        TextView pdf = tile("", "Cetak PDF", v -> pick("application/pdf", 2));
-        pdf.setText("Cetak PDF");
+        // Ikon ditanam di dalam teks agar posisinya sejajar dengan ikon kartu lain.
+        TextView pdf = tile("#", "Cetak PDF", v -> pick("application/pdf", 2));
+        android.graphics.drawable.Drawable sheet = getDrawable(R.drawable.ic_pdf);
+        sheet.setBounds(0, 0, dp(56), dp(56));
+        android.text.SpannableString words = new android.text.SpannableString("#\nCetak PDF");
+        words.setSpan(new android.text.style.ImageSpan(sheet), 0, 1, 0);
+        pdf.setText(words);
         pdf.setTextColor(0xFFD32F2F);
         pdf.setTypeface(Typeface.DEFAULT_BOLD);
-        pdf.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_pdf, 0, 0);
-        pdf.setCompoundDrawablePadding(dp(10));
-        pdf.setPadding(dp(8), dp(36), dp(8), dp(8));
-        pdf.setGravity(Gravity.CENTER_HORIZONTAL);
         tileRow(body, pdf, tile("🖼", "Cetak gambar", v -> pick("image/*", 1)));
         finishTab(page, body);
     }
