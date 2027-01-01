@@ -113,7 +113,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(usbReceiver);
-        closeSocket();
+        if (!printing.get()) closeSocket();
         super.onDestroy();
     }
 
@@ -232,9 +232,19 @@ public class MainActivity extends Activity {
         b.getPixels(px, 0, w, 0, 0, w, h);
         int paper = settings().getInt("paper", 0), threshold = settings().getInt("threshold", 180);
         int language = language();
-        if (language == 1) return Tspl.zpl(px, w, h, paper, n, threshold);
+        if (language == 1) return withSpeed("^XA^PR", "^XZ\r\n", Tspl.zpl(px, w, h, paper, n, threshold));
         if (language == 2) return Tspl.epl(px, w, h, paper, n, threshold);
-        return Tspl.job(px, w, h, widthMm, heightMm, paper, 8, n, threshold);
+        return withSpeed("SPEED ", "\r\n", Tspl.job(px, w, h, widthMm, heightMm, paper, 8, n, threshold));
+    }
+
+    /** Mengatur kecepatan mesin (inci/detik); 0 = memakai bawaan printer. */
+    private byte[] withSpeed(String before, String after, byte[] job) {
+        int speed = settings().getInt("speed", 5);
+        if (speed == 0) return job;
+        byte[] head = (before + speed + after).getBytes();
+        byte[] all = Arrays.copyOf(head, head.length + job.length);
+        System.arraycopy(job, 0, all, head.length, job.length);
+        return all;
     }
 
     private void showTemplates() {
@@ -631,6 +641,15 @@ public class MainActivity extends Activity {
                     })));
         }
 
+        body.addView(heading("Kecepatan cetak (inci/detik)"));
+        int[] speeds = {0, 3, 4, 5, 6};
+        int selectedSpeed = 0;
+        for (int s = 0; s < speeds.length; s++) if (speeds[s] == settings().getInt("speed", 5)) selectedSpeed = s;
+        body.addView(segment(new String[]{"Bawaan", "3", "4", "5", "6"}, selectedSpeed, n -> {
+            settings().edit().putInt("speed", speeds[n]).apply();
+            showPrint(from);
+        }));
+
         body.addView(heading("Jumlah salinan"));
         TextView count = text(String.valueOf(copies), 20, Color.BLACK, true);
         count.setGravity(Gravity.CENTER);
@@ -659,11 +678,31 @@ public class MainActivity extends Activity {
         return i;
     }
 
+    private static final Object PDF_LOCK = new Object();
+
+    private int printSide() {
+        int dots = Math.max(doc.dotsW(), doc.dotsH());
+        if (cropMode == 1) return dots * 7 / 5;
+        if (cropMode == 2) return Math.min(2400, Math.round(dots / Math.max(0.25f, Math.min(cropBox.width(), cropBox.height()))));
+        return dots;
+    }
+
+    private LabelView.Item printItem(int page, int side) throws IOException {
+        if (!docPdf) return docItem;
+        Bitmap source;
+        synchronized (PDF_LOCK) { source = pdfPage(docUri, page, side); }
+        LabelView.Item i = new LabelView.Item("IMAGE", "", 1, 1);
+        i.image = transform(source);
+        fit(doc, i);
+        return i;
+    }
+
     private void startPrint(LabelView view, int pages) {
         boolean isDoc = view == doc;
         int n = copies;
         int[] chosen = Pages.parse(isDoc ? pageRange : "", pages);
-        print(chosen.length, p -> job(isDoc ? soften(doc.render(docItem, pageItem(chosen[p]))) : view.render(),
+        int side = printSide();
+        print(chosen.length, p -> job(isDoc ? soften(doc.render(docItem, printItem(chosen[p], side))) : view.render(),
                 view.widthMm, view.heightMm, n));
     }
 
@@ -814,10 +853,14 @@ public class MainActivity extends Activity {
     }
 
     private Bitmap pdfPage(Uri uri, int index) throws IOException {
+        synchronized (PDF_LOCK) { return pdfPage(uri, index, 1920); } // dua kali resolusi cetak
+    }
+
+    private Bitmap pdfPage(Uri uri, int index, int side) throws IOException {
         try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r");
              PdfRenderer pdf = new PdfRenderer(fd);
              PdfRenderer.Page p = pdf.openPage(index)) {
-            float f = 1920f / Math.max(p.getWidth(), p.getHeight()); // dua kali resolusi cetak
+            float f = (float) side / Math.max(p.getWidth(), p.getHeight());
             Bitmap b = Bitmap.createBitmap(Math.round(p.getWidth() * f), Math.round(p.getHeight() * f),
                     Bitmap.Config.ARGB_8888);
             b.eraseColor(Color.WHITE);
@@ -933,46 +976,68 @@ public class MainActivity extends Activity {
         }
         if (!printing.compareAndSet(false, true)) { toast("Masih mencetak"); return; }
 
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
         AtomicBoolean stop = new AtomicBoolean();
         AlertDialog progress = new AlertDialog.Builder(this).setTitle("Mencetak")
-                .setMessage("Menyambungkan...").setCancelable(false)
+                .setMessage("Menyiapkan... Boleh pindah aplikasi atau matikan layar.").setCancelable(false)
                 .setNegativeButton("Batal", (d, w) -> stop.set(true)).show();
-        BlockingQueue<Object> ready = new ArrayBlockingQueue<>(2);
+        Context app = getApplicationContext();
+        PrintService.start(app);
+
+        // Beberapa halaman diolah sekaligus agar printer tidak menunggu.
+        int workers = Math.max(1, Math.min(3, Runtime.getRuntime().availableProcessors() - 1));
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        BlockingQueue<Future<byte[]>> ready = new ArrayBlockingQueue<>(workers + 3);
         new Thread(() -> {
             try {
                 for (int p = 0; p < pages && !stop.get(); p++) {
-                    byte[] data = source.page(p);
-                    while (!stop.get() && !ready.offer(data, 200, TimeUnit.MILLISECONDS)) { }
+                    int index = p;
+                    Future<byte[]> next = pool.submit(() -> source.page(index));
+                    while (!stop.get() && !ready.offer(next, 200, TimeUnit.MILLISECONDS)) { }
                 }
-            } catch (Exception | OutOfMemoryError e) { ready.offer(e); }
+            } catch (InterruptedException | RejectedExecutionException ignored) { } // cetak dibatalkan
         }).start();
 
         UsbDevice device = usb;
         BluetoothAdapter bt = adapter;
         new Thread(() -> {
-            long start = SystemClock.elapsedRealtime();
+            long start = SystemClock.elapsedRealtime(), waiting = 0, sending = 0;
             int done = 0, bytes = 0;
+            String result;
             try (Sink sink = bt != null ? bluetoothSink(bt, address) : usbSink(device)) {
                 while (done < pages && !stop.get()) {
-                    Object next = ready.poll(200, TimeUnit.MILLISECONDS);
-                    if (next == null) continue;
-                    if (next instanceof Throwable) throw new IOException(String.valueOf(((Throwable) next).getMessage()));
+                    long t = SystemClock.elapsedRealtime();
+                    Future<byte[]> next = ready.poll(200, TimeUnit.MILLISECONDS);
+                    byte[] data = next == null ? null : next.get();
+                    waiting += SystemClock.elapsedRealtime() - t;
+                    if (data == null) continue;
                     String message = "Mengirim halaman " + (done + 1) + " dari " + pages;
                     runOnUiThread(() -> progress.setMessage(message));
-                    sink.write((byte[]) next);
-                    bytes += ((byte[]) next).length;
+                    PrintService.progress(app, message);
+                    t = SystemClock.elapsedRealtime();
+                    sink.write(data);
+                    sending += SystemClock.elapsedRealtime() - t;
+                    bytes += data.length;
                     done++;
                 }
-                toast(done + " halaman, " + bytes / 1024 + " KB, "
-                        + (SystemClock.elapsedRealtime() - start) / 1000 + " detik");
-            } catch (IOException | InterruptedException e) {
+                result = String.format(Locale.US, "%d halaman, %d KB, %.1f dtk (olah %.1f, kirim %.1f)", done, bytes / 1024,
+                        (SystemClock.elapsedRealtime() - start) / 1000f, waiting / 1000f, sending / 1000f);
+            } catch (IOException | InterruptedException | ExecutionException e) {
                 closeSocket();
-                toast("Gagal setelah " + done + " halaman: " + e.getMessage());
+                result = "Gagal setelah " + done + " halaman: " + e.getMessage();
             } finally {
                 stop.set(true);
                 printing.set(false);
-                runOnUiThread(progress::dismiss);
+                pool.shutdownNow();
             }
+            String message = result;
+            PrintService.finish(app, message);
+            toast(message);
+            runOnUiThread(() -> {
+                if (!isDestroyed() && progress.isShowing()) progress.dismiss();
+            });
         }).start();
     }
 

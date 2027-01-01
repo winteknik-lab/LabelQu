@@ -21,6 +21,8 @@ public final class Shade {
         boolean[] near = new boolean[w * h];
         for (int y = 1; y < h - 1; y++)
             for (int x = 1; x < w - 1; x++) {
+                int center = lum[y * w + x];
+                if (center < BLACK_BELOW || center >= WHITE_FROM) continue; // lewati cepat
                 int min = 255, max = 0;
                 for (int dy = -1; dy <= 1; dy++)
                     for (int dx = -1; dx <= 1; dx++) {
