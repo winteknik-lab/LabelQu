@@ -70,6 +70,11 @@ public class MainActivity extends Activity {
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(usbReceiver, filter);
+        IntentFilter links = new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        links.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        links.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(linkReceiver, links, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(linkReceiver, links);
         showHome();
         handleShared(getIntent());
     }
@@ -113,6 +118,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(usbReceiver);
+        unregisterReceiver(linkReceiver);
         if (!printing.get()) closeSocket();
         super.onDestroy();
     }
@@ -140,9 +146,7 @@ public class MainActivity extends Activity {
         TextView title = text("LabelQu", 24, Color.WHITE, true);
         title.setPadding(dp(12), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView status = text("🖨 " + printerStatus(), 14, Color.WHITE, true);
-        status.setOnClickListener(v -> showConnection());
-        header.addView(status);
+        header.addView(printerChip(), new LinearLayout.LayoutParams(-2, dp(44)));
         page.addView(header);
 
         LinearLayout body = column();
@@ -192,7 +196,7 @@ public class MainActivity extends Activity {
         if (screen != CONNECT) connectFromPrint = screen == PRINT;
         screen = CONNECT;
         LinearLayout page = column();
-        page.addView(bar("Koneksi printer", this::onBackPressed));
+        page.addView(bar("Setting printer", this::onBackPressed));
         LinearLayout body = column();
         body.setPadding(dp(12), dp(12), dp(12), dp(12));
         body.addView(heading("Sambungan"));
@@ -212,6 +216,15 @@ public class MainActivity extends Activity {
         }));
         body.addView(text("Kassen: TSPL. iWare: ZPL.",
                 14, Color.DKGRAY, false));
+        body.addView(heading("Kecepatan cetak (inci/detik)"));
+        int[] speeds = {0, 3, 4, 5, 6};
+        int selectedSpeed = 0;
+        for (int s = 0; s < speeds.length; s++) if (speeds[s] == settings().getInt("speed", 5)) selectedSpeed = s;
+        body.addView(segment(new String[]{"Bawaan", "3", "4", "5", "6"}, selectedSpeed, n -> {
+            settings().edit().putInt("speed", speeds[n]).apply();
+            showConnection();
+        }));
+
         body.addView(heading("Status: " + printerStatus()));
         body.addView(button("Cetak tes", v -> testPrint()));
         ScrollView scroll = new ScrollView(this);
@@ -602,7 +615,7 @@ public class MainActivity extends Activity {
 
     private void showPrint(int from) {
         saveLayout();
-        if (screen != PRINT) previewPage = 0;
+        if (screen != PRINT && screen != CONNECT) previewPage = 0;
         backTo = from;
         screen = PRINT;
         LabelView view = from == DOC ? doc : editor;
@@ -611,7 +624,7 @@ public class MainActivity extends Activity {
 
         LinearLayout page = column();
         page.addView(bar("Pengaturan cetak\n" + view.widthMm + " x " + view.heightMm + " mm",
-                () -> onBackPressed()));
+                () -> onBackPressed(), printerChip()));
         LinearLayout body = column();
         body.setPadding(dp(12), dp(12), dp(12), dp(12));
 
@@ -632,8 +645,6 @@ public class MainActivity extends Activity {
                       button("›", v -> { if (previewPage < pages - 1) { previewPage++; showPrint(from); } }));
         }
 
-        body.addView(button("⚙ Printer: " + printerStatus() + "  ›", v -> showConnection()));
-
         if (pages > 1) {
             body.addView(heading("Halaman yang dicetak"));
             body.addView(button(pageRange.isEmpty() ? "Semua (1-" + pages + ")" : pageRange,
@@ -646,15 +657,6 @@ public class MainActivity extends Activity {
                         } catch (IllegalArgumentException e) { toast("Isi halaman antara 1 dan " + pages); }
                     })));
         }
-
-        body.addView(heading("Kecepatan cetak (inci/detik)"));
-        int[] speeds = {0, 3, 4, 5, 6};
-        int selectedSpeed = 0;
-        for (int s = 0; s < speeds.length; s++) if (speeds[s] == settings().getInt("speed", 5)) selectedSpeed = s;
-        body.addView(segment(new String[]{"Bawaan", "3", "4", "5", "6"}, selectedSpeed, n -> {
-            settings().edit().putInt("speed", speeds[n]).apply();
-            showPrint(from);
-        }));
 
         body.addView(heading("Jumlah salinan"));
         TextView count = text(String.valueOf(copies), 20, Color.BLACK, true);
@@ -986,9 +988,15 @@ public class MainActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
         AtomicBoolean stop = new AtomicBoolean();
-        AlertDialog progress = new AlertDialog.Builder(this).setTitle("Mencetak")
+        AlertDialog progress = new AlertDialog.Builder(this).setTitle("Mengirim resi ke printer")
                 .setMessage("Menyiapkan... Boleh pindah aplikasi atau matikan layar.").setCancelable(false)
-                .setNegativeButton("Batal", (d, w) -> stop.set(true)).show();
+                .setNegativeButton("Batal", null).show();
+        Button close = progress.getButton(AlertDialog.BUTTON_NEGATIVE);
+        close.setOnClickListener(v -> { // dipasang ulang agar kotak tidak langsung tertutup
+            stop.set(true);
+            close.setEnabled(false);
+            progress.setMessage("Membatalkan...");
+        });
         Context app = getApplicationContext();
         PrintService.start(app);
 
@@ -1011,7 +1019,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             long start = SystemClock.elapsedRealtime(), waiting = 0, sending = 0;
             int done = 0, bytes = 0;
-            String result;
+            String result, title;
             try (Sink sink = bt != null ? bluetoothSink(bt, address) : usbSink(device)) {
                 while (done < pages && !stop.get()) {
                     long t = SystemClock.elapsedRealtime();
@@ -1020,7 +1028,7 @@ public class MainActivity extends Activity {
                     waiting += SystemClock.elapsedRealtime() - t;
                     if (data == null) continue;
                     String message = "Mengirim halaman " + (done + 1) + " dari " + pages;
-                    runOnUiThread(() -> progress.setMessage(message));
+                    runOnUiThread(() -> { if (!stop.get()) progress.setMessage(message); });
                     PrintService.progress(app, message);
                     t = SystemClock.elapsedRealtime();
                     sink.write(data);
@@ -1028,10 +1036,12 @@ public class MainActivity extends Activity {
                     bytes += data.length;
                     done++;
                 }
+                title = done < pages ? "Dibatalkan" : "Selesai";
                 result = String.format(Locale.US, "%d halaman, %d KB, %.1f dtk (olah %.1f, kirim %.1f)", done, bytes / 1024,
                         (SystemClock.elapsedRealtime() - start) / 1000f, waiting / 1000f, sending / 1000f);
             } catch (IOException | InterruptedException | ExecutionException e) {
                 closeSocket();
+                title = "Gagal";
                 result = "Gagal setelah " + done + " halaman: " + e.getMessage();
             } finally {
                 stop.set(true);
@@ -1039,10 +1049,16 @@ public class MainActivity extends Activity {
                 pool.shutdownNow();
             }
             String message = result;
-            PrintService.finish(app, message);
-            toast(message);
+            String heading = title;
+            PrintService.finish(app, heading + ": " + message);
             runOnUiThread(() -> {
-                if (!isDestroyed() && progress.isShowing()) progress.dismiss();
+                refreshChip();
+                if (isDestroyed() || !progress.isShowing()) return;
+                progress.setTitle(heading);
+                progress.setMessage(message);
+                close.setText("OK");
+                close.setEnabled(true);
+                close.setOnClickListener(v -> progress.dismiss());
             });
         }).start();
     }
@@ -1088,11 +1104,13 @@ public class MainActivity extends Activity {
                     UUID.fromString("00001101-0000-1000-8000-00805F9B34FB"));
             socketAddress = address;
             socket.connect();
+            btLinked = address;
         }
         return socket.getOutputStream();
     }
 
     private synchronized void closeSocket() {
+        btLinked = null;
         if (socket == null) return;
         try { socket.close(); }
         catch (IOException ignored) { } // sambungan memang akan dibuang
@@ -1147,6 +1165,87 @@ public class MainActivity extends Activity {
             showConnection();
         }).show();
     }
+
+    // ================= Tombol printer =================
+
+    private LinearLayout chip;
+    private String btLinked; // alamat printer Bluetooth yang benar-benar tersambung
+    private volatile boolean linking;
+
+    private View printerChip() {
+        chip = new LinearLayout(this);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(10), 0, dp(10), 0);
+        chip.setOnClickListener(v -> showConnection());
+        refreshChip();
+        linkBluetooth();
+        return chip;
+    }
+
+    /** Ikon Bluetooth/USB, lalu nama printer bila tersambung atau ikon printer bila belum. */
+    private void refreshChip() {
+        if (chip == null) return;
+        String name = null;
+        if (useBluetooth()) {
+            String address = settings().getString("btAddress", null);
+            if (address != null && address.equals(btLinked)) name = settings().getString("btName", "Printer");
+        } else {
+            UsbDevice d = usbPrinter();
+            if (d != null) name = d.getProductName() == null ? "Printer USB" : d.getProductName().trim();
+        }
+        chip.removeAllViews();
+        chip.setBackground(round(name == null ? BG : SOFT, 22));
+        chip.setContentDescription("Setting printer");
+        chip.addView(icon(useBluetooth() ? R.drawable.ic_bluetooth : R.drawable.ic_usb, 18));
+        if (name == null) chip.addView(icon(R.drawable.ic_printer, 24));
+        else {
+            TextView t = text(name, 13, ACCENT, true);
+            t.setSingleLine(true);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            t.setMaxWidth(dp(96));
+            t.setPadding(dp(4), 0, 0, 0);
+            chip.addView(t);
+        }
+    }
+
+    private View icon(int resource, int size) {
+        ImageView i = new ImageView(this);
+        i.setImageResource(resource);
+        i.setColorFilter(ACCENT);
+        i.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
+        return i;
+    }
+
+    /** Menyambung printer Bluetooth terpilih di latar, tanpa meminta izin atau menampilkan galat. */
+    private void linkBluetooth() {
+        String address = settings().getString("btAddress", null);
+        if (!useBluetooth() || address == null || address.equals(btLinked) || linking || printing.get()) return;
+        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) return;
+        BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+        if (a == null || !a.isEnabled()) return;
+        linking = true;
+        new Thread(() -> {
+            try { connect(a, address); }
+            catch (IOException e) { closeSocket(); } // printer mati atau di luar jangkauan
+            finally {
+                linking = false;
+                runOnUiThread(this::refreshChip);
+            }
+        }).start();
+    }
+
+    private final BroadcastReceiver linkReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent intent) {
+            if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(intent.getAction())) {
+                BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (d == null || !d.getAddress().equals(btLinked)) return;
+                btLinked = null;
+                if (!printing.get()) closeSocket();
+            }
+            refreshChip();
+        }
+    };
 
     // ================= Bantuan tampilan =================
 
@@ -1206,7 +1305,9 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private View bar(String title, Runnable back) {
+    private View bar(String title, Runnable back) { return bar(title, back, null); }
+
+    private View bar(String title, Runnable back, View right) {
         LinearLayout l = new LinearLayout(this);
         l.setBackgroundColor(Color.WHITE);
         l.setGravity(Gravity.CENTER_VERTICAL);
@@ -1219,7 +1320,8 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setMaxLines(2);
         l.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-        l.addView(new View(this), new LinearLayout.LayoutParams(dp(52), 1));
+        if (right == null) l.addView(new View(this), new LinearLayout.LayoutParams(dp(52), 1));
+        else l.addView(right, new LinearLayout.LayoutParams(-2, dp(44)));
         return l;
     }
 
