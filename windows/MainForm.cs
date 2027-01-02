@@ -36,6 +36,10 @@ namespace LabelQu
         public int ShadeLevel { get; set; } = 4;
         public int Opacity { get; set; } = 16;
         public Mark Mark { get; set; }
+        public bool Landscape { get; set; }
+        public int Direction { get; set; }
+        /// Letak tanda air per berkas dan bentuk kertas.
+        public Dictionary<string, Mark> Places { get; set; } = new();
     }
 
     class MainForm : Form
@@ -51,7 +55,7 @@ namespace LabelQu
         PdfDocument pdf;
         Bitmap image, raw, markImage;
         string docPath;
-        int pages, page, rotation, cropMode;
+        int pages, page, cropMode;
         RectangleF cropBox = new(0, 0, 1, 1);
         bool busy, loading = true;
 
@@ -64,7 +68,9 @@ namespace LabelQu
 
         readonly ComboBox printer = Choice(), language = Choice("TSPL", "ZPL", "EPL"), size = Choice("100x120", "100x100", "100x150", "78x100", "Lain"),
             paper = Choice("Gap", "Black mark", "Kontinu"), crop = Choice("Tidak", "Otomatis", "Manual (seret di pratinjau)"),
-            turn = Choice("0°", "90°", "180°", "270°"), shade = Choice("Tebal", "Bayangan", "Hilang"), marks = Choice();
+            shade = Choice("Tebal", "Bayangan", "Hilang"), marks = Choice();
+        readonly RadioButton portrait = Picture("Potrait", false, false), landscape = Picture("Landscape", true, false),
+            first = Picture("Arah 1", false, false), second = Picture("Arah 2", false, true);
         readonly NumericUpDown widthBox = Number(10, 104), heightBox = Number(10, 300), copies = Number(1, 999);
         readonly TrackBar clarity = Slider(1, 254), opacity = Slider(1, 16), markSize = Slider(10, 100), shadeLevel = Slider(1, 12);
         readonly TextBox range = new() { Width = 300 };
@@ -79,6 +85,30 @@ namespace LabelQu
             c.Items.AddRange(items);
             return c;
         }
+        /// Tombol pilihan bergambar: lembar kertas dengan sketsa gunung.
+        static RadioButton Picture(string text, bool wide, bool upsideDown)
+        {
+            var art = new Bitmap(48, 48);
+            using (var g = Graphics.FromImage(art))
+            using (var pen = new Pen(Color.FromArgb(40, 40, 40), 2.5f) { LineJoin = LineJoin.Round })
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var sheet = wide ? new Rectangle(3, 10, 42, 28) : new Rectangle(10, 3, 28, 42);
+                g.DrawRectangle(pen, sheet);
+                int l = sheet.Left, b = sheet.Bottom, w = sheet.Width;
+                g.DrawPolygon(pen, new[] { new Point(l + 4, b - 7), new Point(l + w * 2 / 5, b - 19), new Point(l + w * 3 / 5, b - 12),
+                    new Point(l + w * 7 / 10, b - 15), new Point(l + w - 4, b - 7) });
+                g.DrawEllipse(pen, sheet.Right - 11, sheet.Top + 5, 6, 6);
+            }
+            if (upsideDown) art.RotateFlip(RotateFlipType.Rotate180FlipNone);
+            return new RadioButton
+            {
+                Text = text, Image = art, Appearance = Appearance.Button, Width = 147, Height = 86,
+                TextAlign = ContentAlignment.BottomCenter, ImageAlign = ContentAlignment.TopCenter,
+                TextImageRelation = TextImageRelation.ImageAboveText
+            };
+        }
+
         static NumericUpDown Number(int min, int max) => new() { Minimum = min, Maximum = max, Value = min, Width = 90 };
         static TrackBar Slider(int min, int max) => new() { Minimum = min, Maximum = max, Value = max, Width = 300, TickStyle = TickStyle.None };
         static Label Caption(string text) => new() { Text = text, AutoSize = true, MaximumSize = new Size(300, 0), Margin = new Padding(3, 10, 3, 2) };
@@ -121,8 +151,9 @@ namespace LabelQu
             void Add(params Control[] c) => side.Controls.AddRange(c);
             Add(Command("Buka PDF / gambar...", async (_, _) => await Browse(), 300), fileName,
                 Caption("Printer"), printer, Caption("Bahasa printer"), language, Command("Cetak tes", (_, _) => TestPrint(), 300),
+                Caption("Orientasi kertas"), Row(portrait, landscape), Caption("Arah cetak"), Row(first, second),
                 Caption("Ukuran kertas (mm): pilihan, lebar, tinggi"), size, Row(widthBox, heightBox),
-                Caption("Jenis kertas"), paper, Caption("Potong"), crop, Caption("Memutar"), turn,
+                Caption("Jenis kertas"), paper, Caption("Potong"), crop,
                 Caption("Kejelasan"), clarity, Caption("Tulisan abu-abu (mis. COD)"), shade, Caption("Kejelasan bayangan"), shadeLevel,
                 Caption("Tanda Air Saya (seret di pratinjau untuk memindah)"), marks,
                 Row(Command("+ Gambar baru...", (_, _) => AddMark()), Command("Hapus tersimpan", (_, _) => DeleteMark())),
@@ -141,7 +172,8 @@ namespace LabelQu
             ShowSize();
             paper.SelectedIndex = Clamp(settings.Paper, 0, 2);
             crop.SelectedIndex = 0;
-            turn.SelectedIndex = 0;
+            (settings.Landscape ? landscape : portrait).Checked = true;
+            (settings.Direction == 1 ? second : first).Checked = true;
             clarity.Value = Clamp(settings.Threshold, 1, 254);
             shade.SelectedIndex = Clamp(settings.Shade, 0, 2);
             shadeLevel.Value = Clamp(settings.ShadeLevel, 1, 12);
@@ -170,13 +202,8 @@ namespace LabelQu
             shadeLevel.ValueChanged += (_, _) => Changed(() => settings.ShadeLevel = shadeLevel.Value);
             opacity.ValueChanged += (_, _) => Changed(() => settings.Opacity = opacity.Value);
             crop.SelectedIndexChanged += (_, _) => { if (loading) return; cropMode = crop.SelectedIndex; if (cropMode == 2) cropBox = new RectangleF(0, 0, 1, 1); Redraw(); };
-            turn.SelectedIndexChanged += (_, _) =>
-            {
-                if (loading) return;
-                rotation = turn.SelectedIndex * 90;
-                if (cropMode == 2) crop.SelectedIndex = 0;
-                Redraw();
-            };
+            landscape.CheckedChanged += (_, _) => SetLandscape(landscape.Checked);
+            second.CheckedChanged += (_, _) => { if (loading) return; settings.Direction = second.Checked ? 1 : 0; Store(); };
             marks.SelectedIndexChanged += (_, _) => { if (!loading) UseMark(); };
             markSize.ValueChanged += (_, _) => Changed(() => { if (settings.Mark != null) settings.Mark.Width = Dots.Width * markSize.Value / 100; });
             print.Click += async (_, _) => await PrintAll();
@@ -192,7 +219,34 @@ namespace LabelQu
 
         // ---------- pengaturan ----------
 
-        Size Dots => new(settings.WidthMm * 8, settings.HeightMm * 8);
+        /// Ukuran kanvas yang dilihat; pada landscape kertasnya diputar, resinya tetap tegak.
+        Size Dots => settings.Landscape
+            ? new(settings.HeightMm * 8, settings.WidthMm * 8)
+            : new(settings.WidthMm * 8, settings.HeightMm * 8);
+
+        string PlaceKey => settings.Mark.File + "|" + Dots.Width + "x" + Dots.Height;
+
+        void SetLandscape(bool on)
+        {
+            if (loading || settings.Landscape == on) return;
+            if (settings.Mark != null) settings.Places[PlaceKey] = Copy(settings.Mark);
+            settings.Landscape = on;
+            if (settings.Mark != null && markImage != null)
+            {
+                if (settings.Places.TryGetValue(PlaceKey, out var saved)) settings.Mark = Copy(saved);
+                else
+                {
+                    var m = settings.Mark;
+                    m.Width = Math.Min(m.Width, Dots.Width);
+                    m.X = (Dots.Width - m.Width) / 2;
+                    m.Y = Math.Max(0, Dots.Height - m.Width * markImage.Height / markImage.Width - 16);
+                }
+            }
+            Store();
+            Redraw();
+        }
+
+        static Mark Copy(Mark m) => new() { File = m.File, X = m.X, Y = m.Y, Width = m.Width };
 
         void Load_()
         {
@@ -263,7 +317,6 @@ namespace LabelQu
                 page = 0;
                 range.Text = "";
                 crop.SelectedIndex = 0;
-                turn.SelectedIndex = 0;
                 raw = await Page(0);
                 fileName.Text = Path.GetFileName(path) + " (" + pages + " halaman)";
                 Redraw();
@@ -300,13 +353,14 @@ namespace LabelQu
 
         // ---------- gambar ----------
 
-        Bitmap Rotated(Bitmap source)
+        /// Memutar 90 derajat searah jarum jam; hasilnya selebar h dan setinggi w.
+        public static int[] Clockwise(int[] px, int w, int h)
         {
-            var b = new Bitmap(source);
-            if (rotation == 90) b.RotateFlip(RotateFlipType.Rotate90FlipNone);
-            if (rotation == 180) b.RotateFlip(RotateFlipType.Rotate180FlipNone);
-            if (rotation == 270) b.RotateFlip(RotateFlipType.Rotate270FlipNone);
-            return b;
+            var turned = new int[px.Length];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    turned[x * h + (h - 1 - y)] = px[y * w + x];
+            return turned;
         }
 
         static int[] Pixels(Bitmap b)
@@ -348,12 +402,11 @@ namespace LabelQu
         int[] Compose(Bitmap source)
         {
             int w = Dots.Width, h = Dots.Height;
-            using var turned = Rotated(source);
-            var area = new Rectangle(0, 0, turned.Width, turned.Height);
-            if (cropMode == 1) area = Content(turned);
+            var area = new Rectangle(0, 0, source.Width, source.Height);
+            if (cropMode == 1) area = Content(source);
             if (cropMode == 2)
-                area = new Rectangle((int)(cropBox.X * turned.Width), (int)(cropBox.Y * turned.Height),
-                    Math.Max(1, (int)(cropBox.Width * turned.Width)), Math.Max(1, (int)(cropBox.Height * turned.Height)));
+                area = new Rectangle((int)(cropBox.X * source.Width), (int)(cropBox.Y * source.Height),
+                    Math.Max(1, (int)(cropBox.Width * source.Width)), Math.Max(1, (int)(cropBox.Height * source.Height)));
             using var canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(canvas))
             {
@@ -361,7 +414,7 @@ namespace LabelQu
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 float f = Math.Min(w / (float)area.Width, h / (float)area.Height);
                 var target = new Rectangle((int)((w - area.Width * f) / 2), 0, (int)(area.Width * f), (int)(area.Height * f));
-                g.DrawImage(turned, target, area, GraphicsUnit.Pixel);
+                g.DrawImage(source, target, area, GraphicsUnit.Pixel);
             }
             var px = Pixels(canvas);
             Shade.Apply(px, w, h, settings.Shade, settings.ShadeLevel);
@@ -402,7 +455,7 @@ namespace LabelQu
             if (loading) return;
             var old = preview.Image;
             if (raw == null) preview.Image = null;
-            else if (cropMode == 2 && cropBox.Width >= 1 && cropBox.Height >= 1) preview.Image = Rotated(raw); // pilih area
+            else if (cropMode == 2 && cropBox.Width >= 1 && cropBox.Height >= 1) preview.Image = new Bitmap(raw); // pilih area
             else preview.Image = FromPixels(Compose(raw), Dots.Width, Dots.Height);
             old?.Dispose();
             preview.SizeMode = PictureBoxSizeMode.Zoom;
@@ -557,7 +610,9 @@ namespace LabelQu
             try
             {
                 using var raw_ = new RawPrinter(printer.Text);
-                raw_.Write(Tspl.Job(language.SelectedIndex, Pixels(b), 400, 240, 50, 30, settings.Paper, 1));
+                var test = Pixels(b);
+                if (settings.Direction == 1) Array.Reverse(test);
+                raw_.Write(Tspl.Job(language.SelectedIndex, test, 400, 240, 50, 30, settings.Paper, 1));
                 status.Text = "Tes terkirim.";
             }
             catch (IOException e) { MessageBox.Show(this, e.Message); }
@@ -581,7 +636,10 @@ namespace LabelQu
                 {
                     Text = "LabelQu - mengirim halaman " + (n + 1) + " dari " + chosen.Length;
                     var source = await Page(chosen[n]);
-                    var data = Tspl.Job(language.SelectedIndex, Compose(source), Dots.Width, Dots.Height,
+                    var px = Compose(source);
+                    if (settings.Landscape) px = Clockwise(px, Dots.Width, Dots.Height); // sesuaikan dengan kertas di printer
+                    if (settings.Direction == 1) Array.Reverse(px); // arah 2: putar 180 derajat
+                    var data = Tspl.Job(language.SelectedIndex, px, settings.WidthMm * 8, settings.HeightMm * 8,
                         settings.WidthMm, settings.HeightMm, settings.Paper, (int)copies.Value);
                     await Task.Run(() => target.Write(data));
                 }

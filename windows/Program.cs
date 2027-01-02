@@ -58,6 +58,7 @@ namespace LabelQu
                 Check(Latin(Tspl.Job(1, px, 8, 1, 50, 30, 0, 2)).Contains("^GFA,1,1,1,8,^FS\r\n^PQ2^XZ"), "ZPL");
                 Check(Latin(Tspl.Job(0, px, 8, 1, 50, 30, 0, 1)).Contains("BITMAP 0,0,1,1,0,\u007f\r\nPRINT 1,1"), "TSPL");
                 Check(Latin(Tspl.Job(2, px, 8, 1, 50, 30, 0, 1)).Contains("GW0,0,1,1,\u007f\nP1"), "EPL");
+                Check(MainForm.Clockwise(new[] { 1, 2, 3, 4, 5, 6 }, 3, 2).SequenceEqual(new[] { 4, 1, 5, 2, 6, 3 }), "putar");
                 Check(Pages.Parse("2-4,7", 9).SequenceEqual(new[] { 1, 2, 3, 6 }), "halaman");
 
                 string pdf = Path.Combine(folder, "contoh.pdf");

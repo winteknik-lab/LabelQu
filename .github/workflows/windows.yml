@@ -18,7 +18,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          & $iscc "/DVersion=1.1.${{ github.run_number }}" windows/installer.iss
+          & $iscc "/DVersion=1.2.${{ github.run_number }}" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer gagal dibuat' }
       - name: Uji pasang lalu uji mandiri
         shell: pwsh
@@ -36,4 +36,4 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "windows-1.1.${{ github.run_number }}" dist/LabelQu-Setup.exe test/tampilan.png --title "LabelQu Windows 1.1.${{ github.run_number }}" --notes "Windows 11" --latest=false
+        run: gh release create "windows-1.2.${{ github.run_number }}" dist/LabelQu-Setup.exe test/tampilan.png --title "LabelQu Windows 1.2.${{ github.run_number }}" --notes "Windows 11" --latest=false
