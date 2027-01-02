@@ -73,7 +73,29 @@ namespace LabelQu
                         await Task.Delay(1000);
                         using var shot = new Bitmap(form.Width, form.Height);
                         form.DrawToBitmap(shot, new Rectangle(0, 0, form.Width, form.Height));
-                        shot.Save(Path.Combine(folder, "tampilan.png"));
+                        string png = Path.Combine(folder, "tanda.png");
+                        using (var mark = new Bitmap(400, 120))
+                        {
+                            using (var g = Graphics.FromImage(mark))
+                            using (var font = new Font("Segoe UI", 56, FontStyle.Bold, GraphicsUnit.Pixel))
+                            {
+                                g.Clear(Color.Transparent);
+                                g.DrawString("WATERMARK", font, Brushes.Black, 4, 20);
+                            }
+                            mark.Save(png);
+                        }
+                        form.DemoMark(png);
+                        await Task.Delay(300);
+                        using var second = new Bitmap(form.Width, form.Height);
+                        form.DrawToBitmap(second, new Rectangle(0, 0, form.Width, form.Height));
+                        second.Save(Path.Combine(folder, "tampilan.png"));
+                        var window = form.SettingsWindow();
+                        window.Show(form);
+                        await Task.Delay(300);
+                        using var third = new Bitmap(window.Width, window.Height);
+                        window.DrawToBitmap(third, new Rectangle(0, 0, window.Width, window.Height));
+                        third.Save(Path.Combine(folder, "setting.png"));
+                        window.Close();
                     }
                     catch (Exception e) { failure = e; }
                     form.Close();

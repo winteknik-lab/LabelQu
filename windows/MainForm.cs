@@ -38,8 +38,18 @@ namespace LabelQu
         public Mark Mark { get; set; }
         public bool Landscape { get; set; }
         public int Direction { get; set; }
+        public int Crop { get; set; }
+        public float CropX { get; set; }
+        public float CropY { get; set; }
+        public float CropW { get; set; } = 1;
+        public float CropH { get; set; } = 1;
         /// Letak tanda air per berkas dan bentuk kertas.
         public Dictionary<string, Mark> Places { get; set; } = new();
+    }
+
+    class Canvas : Panel
+    {
+        public Canvas() { DoubleBuffered = true; ResizeRedraw = true; }
     }
 
     class MainForm : Form
@@ -60,19 +70,27 @@ namespace LabelQu
         bool busy, loading = true;
 
         // pratinjau
-        readonly PictureBox preview = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(230, 232, 232) };
+        readonly Canvas preview = new() { Dock = DockStyle.Fill, BackColor = Color.FromArgb(185, 193, 193) };
+        Bitmap view, cache, dithered; // halaman tanpa tanda air, salinan seukuran layar, tanda air berbintik
+        string ditherKey;
         Point dragStart;
         Rectangle selection;
-        bool dragging;
-        Point markOffset;
+        bool dragging, resizing, selected;
+        Point markOffset, anchor;
+        bool anchorLeft, anchorTop;
 
         readonly ComboBox printer = Choice(), language = Choice("TSPL", "ZPL", "EPL"), size = Choice("100x120", "100x100", "100x150", "78x100", "Lain"),
-            paper = Choice("Gap", "Black mark", "Kontinu"), crop = Choice("Tidak", "Otomatis", "Manual (seret di pratinjau)"),
+            paper = Choice("Gap", "Black mark", "Kontinu"),
             shade = Choice("Tebal", "Bayangan", "Hilang"), marks = Choice();
         readonly RadioButton portrait = Picture("Potrait", false, false), landscape = Picture("Landscape", true, false),
             first = Picture("Arah 1", false, false), second = Picture("Arah 2", false, true);
+        readonly RadioButton cropNone = CropButton("Tidak", 0), cropAuto = CropButton("Otomatis", 1), cropManual = CropButton("Manual", 2);
+        readonly Button setting = new() { Width = 300, Height = 40 };
+        Form settingsWindow;
+        string PrinterName => printer.SelectedItem?.ToString() ?? "";
+        string LanguageName => language.SelectedItem?.ToString() ?? "TSPL";
         readonly NumericUpDown widthBox = Number(10, 104), heightBox = Number(10, 300), copies = Number(1, 999);
-        readonly TrackBar clarity = Slider(1, 254), opacity = Slider(1, 16), markSize = Slider(10, 100), shadeLevel = Slider(1, 12);
+        readonly TrackBar clarity = Slider(1, 254), opacity = Slider(1, 16), shadeLevel = Slider(1, 12);
         readonly TextBox range = new() { Width = 300 };
         readonly Label fileName = Caption("Belum ada berkas"), pageLabel = Caption("-"), status = Caption("");
         readonly Button print = new() { Text = "Cetak", Width = 300, Height = 48, BackColor = Accent, ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
@@ -107,6 +125,67 @@ namespace LabelQu
                 TextAlign = ContentAlignment.BottomCenter, ImageAlign = ContentAlignment.TopCenter,
                 TextImageRelation = TextImageRelation.ImageAboveText
             };
+        }
+
+        static RadioButton CropButton(string text, int kind)
+        {
+            var art = new Bitmap(40, 40);
+            using (var g = Graphics.FromImage(art))
+            using (var pen = new Pen(Color.FromArgb(40, 40, 40), 2))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawRectangle(pen, 8, 3, 24, 34);
+                if (kind == 1)
+                    using (var dash = new Pen(Accent, 2) { DashStyle = DashStyle.Dash }) g.DrawRectangle(dash, 12, 8, 16, 20);
+                if (kind == 2)
+                {
+                    g.DrawEllipse(pen, 13, 25, 6, 6);
+                    g.DrawEllipse(pen, 22, 25, 6, 6);
+                    g.DrawLine(pen, 18, 26, 27, 9);
+                    g.DrawLine(pen, 23, 26, 14, 9);
+                }
+            }
+            return new RadioButton
+            {
+                Text = text, Image = art, Appearance = Appearance.Button, Width = 96, Height = 74, AutoCheck = false,
+                TextAlign = ContentAlignment.BottomCenter, ImageAlign = ContentAlignment.TopCenter,
+                TextImageRelation = TextImageRelation.ImageAboveText
+            };
+        }
+
+        /// Tombol buka berkas: dokumen merah bertulisan PDF, atau gambar.
+        static Button OpenButton(string text, bool isPdf, EventHandler action)
+        {
+            var art = new Bitmap(48, 48);
+            using (var g = Graphics.FromImage(art))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                var ink = isPdf ? Color.FromArgb(211, 47, 47) : Accent;
+                using var pen = new Pen(ink, 2.5f) { LineJoin = LineJoin.Round };
+                if (isPdf)
+                {
+                    g.DrawPolygon(pen, new[] { new Point(9, 3), new Point(30, 3), new Point(40, 13), new Point(40, 45), new Point(9, 45) });
+                    g.DrawLines(pen, new[] { new Point(30, 3), new Point(30, 13), new Point(40, 13) });
+                    using var font = new Font("Segoe UI", 12, FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var brush = new SolidBrush(ink);
+                    using var centered = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    g.DrawString("PDF", font, brush, new RectangleF(9, 17, 31, 22), centered);
+                }
+                else
+                {
+                    g.DrawRectangle(pen, 5, 9, 38, 30);
+                    g.DrawPolygon(pen, new[] { new Point(9, 34), new Point(19, 20), new Point(26, 28), new Point(30, 24), new Point(39, 34) });
+                    g.DrawEllipse(pen, 31, 14, 6, 6);
+                }
+            }
+            var b = new Button
+            {
+                Text = text, Image = art, Width = 147, Height = 86, TextAlign = ContentAlignment.BottomCenter,
+                ImageAlign = ContentAlignment.TopCenter, TextImageRelation = TextImageRelation.ImageAboveText
+            };
+            b.Click += action;
+            return b;
         }
 
         static NumericUpDown Number(int min, int max) => new() { Minimum = min, Maximum = max, Value = min, Width = 90 };
@@ -149,15 +228,21 @@ namespace LabelQu
             Controls.Add(right);
 
             void Add(params Control[] c) => side.Controls.AddRange(c);
-            Add(Command("Buka PDF / gambar...", async (_, _) => await Browse(), 300), fileName,
-                Caption("Printer"), printer, Caption("Bahasa printer"), language, Command("Cetak tes", (_, _) => TestPrint(), 300),
-                Caption("Orientasi kertas"), Row(portrait, landscape), Caption("Arah cetak"), Row(first, second),
+            var logo = new PictureBox { Image = new Icon(Icon, 48, 48).ToBitmap(), Size = new Size(40, 40), SizeMode = PictureBoxSizeMode.Zoom, Cursor = Cursors.Hand };
+            var title = new Label { Text = "LabelQu", AutoSize = true, Font = new Font("Segoe UI", 16, FontStyle.Bold), ForeColor = Accent, Cursor = Cursors.Hand, Margin = new Padding(6, 5, 3, 3) };
+            logo.Click += (_, _) => About();
+            title.Click += (_, _) => About();
+            setting.Click += (_, _) => ShowSettings();
+            Add(Row(logo, title),
+                Row(OpenButton("Buka PDF", true, async (_, _) => await Browse("PDF|*.pdf")),
+                    OpenButton("Buka gambar", false, async (_, _) => await Browse("Gambar|*.png;*.jpg;*.jpeg;*.bmp"))),
+                fileName, setting,
                 Caption("Ukuran kertas (mm): pilihan, lebar, tinggi"), size, Row(widthBox, heightBox),
-                Caption("Jenis kertas"), paper, Caption("Potong"), crop,
+                Caption("Jenis kertas"), paper, Caption("Potong"), Row(cropNone, cropAuto, cropManual),
                 Caption("Kejelasan"), clarity, Caption("Tulisan abu-abu (mis. COD)"), shade, Caption("Kejelasan bayangan"), shadeLevel,
-                Caption("Tanda Air Saya (seret di pratinjau untuk memindah)"), marks,
+                Caption("Tanda Air Saya (klik logonya, seret untuk memindah, tarik sudut untuk ukuran)"), marks,
                 Row(Command("+ Gambar baru...", (_, _) => AddMark()), Command("Hapus tersimpan", (_, _) => DeleteMark())),
-                Caption("Ukuran tanda air"), markSize, Caption("Opasitas tanda air"), opacity);
+                Caption("Opasitas tanda air"), opacity);
             bottom.Controls.AddRange(new Control[] {
                 Row(Command("‹", (_, _) => Turn(-1), 60), pageLabel, Command("›", (_, _) => Turn(1), 60)),
                 Caption("Halaman (mis. 1-5,8; kosong = semua)"), range,
@@ -171,19 +256,21 @@ namespace LabelQu
             heightBox.Value = Clamp(settings.HeightMm, 10, 300);
             ShowSize();
             paper.SelectedIndex = Clamp(settings.Paper, 0, 2);
-            crop.SelectedIndex = 0;
+            cropMode = Clamp(settings.Crop, 0, 2);
+            cropBox = new RectangleF(settings.CropX, settings.CropY, settings.CropW, settings.CropH);
+            ShowCrop();
             (settings.Landscape ? landscape : portrait).Checked = true;
             (settings.Direction == 1 ? second : first).Checked = true;
             clarity.Value = Clamp(settings.Threshold, 1, 254);
             shade.SelectedIndex = Clamp(settings.Shade, 0, 2);
             shadeLevel.Value = Clamp(settings.ShadeLevel, 1, 12);
             opacity.Value = Clamp(settings.Opacity, 1, 16);
-            markSize.Value = settings.Mark == null ? 70 : Clamp(settings.Mark.Width * 100 / Dots.Width, 10, 100);
             ListMarks();
             loading = false;
+            ShowSettingButton();
 
-            printer.SelectedIndexChanged += (_, _) => { if (loading) return; settings.Printer = printer.Text; ShowLanguage(); Store(); };
-            language.SelectedIndexChanged += (_, _) => { if (loading) return; settings.Languages[printer.Text] = language.SelectedIndex; Store(); };
+            printer.SelectedIndexChanged += (_, _) => { if (loading) return; settings.Printer = PrinterName; ShowLanguage(); ShowSettingButton(); Store(); };
+            language.SelectedIndexChanged += (_, _) => { if (loading) return; settings.Languages[PrinterName] = language.SelectedIndex; ShowSettingButton(); Store(); };
             size.SelectedIndexChanged += (_, _) =>
             {
                 if (loading || size.SelectedIndex == 4) return;
@@ -201,11 +288,12 @@ namespace LabelQu
             shade.SelectedIndexChanged += (_, _) => Changed(() => settings.Shade = shade.SelectedIndex);
             shadeLevel.ValueChanged += (_, _) => Changed(() => settings.ShadeLevel = shadeLevel.Value);
             opacity.ValueChanged += (_, _) => Changed(() => settings.Opacity = opacity.Value);
-            crop.SelectedIndexChanged += (_, _) => { if (loading) return; cropMode = crop.SelectedIndex; if (cropMode == 2) cropBox = new RectangleF(0, 0, 1, 1); Redraw(); };
+            cropNone.Click += (_, _) => SetCrop(0);
+            cropAuto.Click += (_, _) => SetCrop(1);
+            cropManual.Click += (_, _) => SetCrop(2); // klik lagi untuk memilih ulang area
             landscape.CheckedChanged += (_, _) => SetLandscape(landscape.Checked);
             second.CheckedChanged += (_, _) => { if (loading) return; settings.Direction = second.Checked ? 1 : 0; Store(); };
             marks.SelectedIndexChanged += (_, _) => { if (!loading) UseMark(); };
-            markSize.ValueChanged += (_, _) => Changed(() => { if (settings.Mark != null) settings.Mark.Width = Dots.Width * markSize.Value / 100; });
             print.Click += async (_, _) => await PrintAll();
             DragEnter += (_, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += async (_, e) => { var f = (string[])e.Data.GetData(DataFormats.FileDrop); if (f.Length > 0) await Open(f[0]); };
@@ -213,7 +301,6 @@ namespace LabelQu
             preview.MouseMove += PreviewMove;
             preview.MouseUp += PreviewUp;
             preview.Paint += PreviewPaint;
-            preview.Resize += (_, _) => preview.Invalidate();
             FormClosing += (_, _) => Store();
         }
 
@@ -266,7 +353,7 @@ namespace LabelQu
             Redraw();
         }
 
-        void ShowLanguage() => language.SelectedIndex = settings.Languages.TryGetValue(printer.Text, out int n) ? Clamp(n, 0, 2) : 0;
+        void ShowLanguage() => language.SelectedIndex = settings.Languages.TryGetValue(PrinterName, out int n) ? Clamp(n, 0, 2) : 0;
 
         void ShowSize()
         {
@@ -282,15 +369,71 @@ namespace LabelQu
             loading = true;
             ShowSize();
             loading = false;
+            FitMark();
             Store();
             Redraw();
         }
 
+        // ---------- setting, versi, potong ----------
+
+        void ShowSettingButton() => setting.Text = "\u2699 Setting: " + (PrinterName.Length == 0 ? "belum ada printer" : PrinterName + " \u00B7 " + LanguageName);
+
+        public Form SettingsWindow()
+        {
+            if (settingsWindow != null) return settingsWindow;
+            var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(12) };
+            var ok = new Button { Text = "OK", Width = 300, Height = 40, DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+            panel.Controls.AddRange(new Control[] {
+                Caption("Printer"), printer, Caption("Bahasa printer"), language,
+                Caption("Orientasi kertas"), Row(portrait, landscape), Caption("Arah cetak"), Row(first, second),
+                Command("Cetak tes", (_, _) => TestPrint(), 300), ok });
+            settingsWindow = new Form
+            {
+                Text = "Setting", Font = Font, Icon = Icon, ClientSize = new Size(348, 500), AcceptButton = ok,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent,
+                AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi
+            };
+            settingsWindow.Controls.Add(panel);
+            return settingsWindow;
+        }
+
+        void ShowSettings() => SettingsWindow().ShowDialog(this);
+
+        void About() => MessageBox.Show(this, "Versi " + Application.ProductVersion.Split('+')[0] + "\nCetak label dan resi ke printer thermal.", "LabelQu");
+
+        void ShowCrop()
+        {
+            cropNone.Checked = cropMode == 0;
+            cropAuto.Checked = cropMode == 1;
+            cropManual.Checked = cropMode == 2;
+        }
+
+        void SetCrop(int mode)
+        {
+            if (busy) return;
+            cropMode = mode;
+            if (mode == 2) cropBox = new RectangleF(0, 0, 1, 1);
+            ShowCrop();
+            StoreCrop();
+            Redraw();
+        }
+
+        void StoreCrop()
+        {
+            settings.Crop = cropMode;
+            settings.CropX = cropBox.X;
+            settings.CropY = cropBox.Y;
+            settings.CropW = cropBox.Width;
+            settings.CropH = cropBox.Height;
+            Store();
+        }
+
         // ---------- berkas ----------
 
-        async Task Browse()
+        async Task Browse(string filter)
         {
-            using var d = new OpenFileDialog { Filter = "PDF dan gambar|*.pdf;*.png;*.jpg;*.jpeg;*.bmp" };
+            using var d = new OpenFileDialog { Filter = filter };
             if (d.ShowDialog(this) == DialogResult.OK) await Open(d.FileName);
         }
 
@@ -316,7 +459,6 @@ namespace LabelQu
                 docPath = path;
                 page = 0;
                 range.Text = "";
-                crop.SelectedIndex = 0;
                 raw = await Page(0);
                 fileName.Text = Path.GetFileName(path) + " (" + pages + " halaman)";
                 Redraw();
@@ -374,8 +516,8 @@ namespace LabelQu
 
         static Bitmap FromPixels(int[] px, int w, int h)
         {
-            var b = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-            var data = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            var b = new Bitmap(w, h, PixelFormat.Format32bppPArgb); // hanya hitam, putih, atau transparan
+            var data = b.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
             Marshal.Copy(px, 0, data.Scan0, px.Length);
             b.UnlockBits(data);
             return b;
@@ -399,7 +541,7 @@ namespace LabelQu
         }
 
         /// Hasil akhir hitam putih, sama persis dengan yang dikirim ke printer.
-        int[] Compose(Bitmap source)
+        int[] Compose(Bitmap source, bool withMark = true)
         {
             int w = Dots.Width, h = Dots.Height;
             var area = new Rectangle(0, 0, source.Width, source.Height);
@@ -424,7 +566,7 @@ namespace LabelQu
                 int lum = ((c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114) / 1000;
                 px[n] = lum < settings.Threshold ? unchecked((int)0xFF000000) : -1;
             }
-            DrawMark(px, w, h);
+            if (withMark) DrawMark(px, w, h);
             return px;
         }
 
@@ -453,78 +595,182 @@ namespace LabelQu
         void Redraw()
         {
             if (loading) return;
-            var old = preview.Image;
-            if (raw == null) preview.Image = null;
-            else if (cropMode == 2 && cropBox.Width >= 1 && cropBox.Height >= 1) preview.Image = new Bitmap(raw); // pilih area
-            else preview.Image = FromPixels(Compose(raw), Dots.Width, Dots.Height);
-            old?.Dispose();
-            preview.SizeMode = PictureBoxSizeMode.Zoom;
+            view?.Dispose();
+            view = null;
+            cache?.Dispose();
+            cache = null;
+            if (raw != null) view = Selecting ? new Bitmap(raw) : FromPixels(Compose(raw, false), Dots.Width, Dots.Height);
             pageLabel.Text = raw == null ? "-" : (page + 1) + " / " + pages;
+            preview.Invalidate();
         }
 
         bool Selecting => cropMode == 2 && cropBox.Width >= 1 && cropBox.Height >= 1;
 
-        /// Letak gambar pratinjau di dalam kotak (mode Zoom).
+        /// Letak gambar pratinjau di dalam kotak, dengan sedikit tepi abu-abu.
         RectangleF Shown()
         {
-            var i = preview.Image;
-            float f = Math.Min(preview.Width / (float)i.Width, preview.Height / (float)i.Height);
-            return new RectangleF((preview.Width - i.Width * f) / 2, (preview.Height - i.Height * f) / 2, i.Width * f, i.Height * f);
+            float f = Math.Max(0.01f, Math.Min((preview.Width - 20) / (float)view.Width, (preview.Height - 20) / (float)view.Height));
+            return new RectangleF((int)((preview.Width - view.Width * f) / 2), (int)((preview.Height - view.Height * f) / 2),
+                (int)(view.Width * f), (int)(view.Height * f));
         }
 
         Point ToDots(Point p)
         {
             var r = Shown();
-            return new Point((int)((p.X - r.X) * preview.Image.Width / r.Width), (int)((p.Y - r.Y) * preview.Image.Height / r.Height));
+            return new Point((int)((p.X - r.X) * view.Width / r.Width), (int)((p.Y - r.Y) * view.Height / r.Height));
+        }
+
+        bool HasMark => !Selecting && settings.Mark != null && markImage != null;
+
+        RectangleF MarkOnScreen()
+        {
+            var r = Shown();
+            var m = MarkArea();
+            float f = r.Width / view.Width;
+            return new RectangleF(r.X + m.X * f, r.Y + m.Y * f, m.Width * f, m.Height * f);
+        }
+
+        /// Sudut kotak: 0 kiri atas, 1 kanan atas, 2 kiri bawah, 3 kanan bawah; -1 bila tidak kena.
+        int Corner(Point p)
+        {
+            if (!HasMark || !selected) return -1;
+            var r = MarkOnScreen();
+            for (int n = 0; n < 4; n++)
+                if (Math.Abs(p.X - (n % 2 == 0 ? r.Left : r.Right)) <= 12 && Math.Abs(p.Y - (n < 2 ? r.Top : r.Bottom)) <= 12)
+                    return n;
+            return -1;
         }
 
         void PreviewDown(object sender, MouseEventArgs e)
         {
-            if (preview.Image == null || busy) return;
+            if (view == null || busy || e.Button != MouseButtons.Left) return;
             dragStart = e.Location;
-            if (Selecting) { dragging = true; selection = Rectangle.Empty; }
-            else if (settings.Mark != null && markImage != null && MarkArea().Contains(ToDots(e.Location)))
+            if (Selecting) { dragging = true; selection = Rectangle.Empty; return; }
+            int corner = Corner(e.Location);
+            if (corner >= 0)
+            {
+                var m = MarkArea();
+                anchorLeft = corner % 2 == 1; // sudut seberang tidak bergerak
+                anchorTop = corner >= 2;
+                anchor = new Point(anchorLeft ? m.Left : m.Right, anchorTop ? m.Top : m.Bottom);
+                resizing = dragging = true;
+            }
+            else
             {
                 var p = ToDots(e.Location);
-                markOffset = new Point(p.X - settings.Mark.X, p.Y - settings.Mark.Y);
-                dragging = true;
+                selected = HasMark && MarkArea().Contains(p);
+                if (selected)
+                {
+                    markOffset = new Point(p.X - settings.Mark.X, p.Y - settings.Mark.Y);
+                    dragging = true;
+                }
             }
+            preview.Invalidate();
         }
 
         void PreviewMove(object sender, MouseEventArgs e)
         {
-            if (!dragging) return;
-            if (Selecting)
+            if (view == null) return;
+            if (!dragging)
             {
+                int corner = Corner(e.Location);
+                preview.Cursor = corner == 0 || corner == 3 ? Cursors.SizeNWSE : corner > 0 ? Cursors.SizeNESW
+                    : HasMark && MarkOnScreen().Contains(e.Location) ? Cursors.SizeAll
+                    : Selecting ? Cursors.Cross : Cursors.Default;
+                return;
+            }
+            if (Selecting)
                 selection = Rectangle.FromLTRB(Math.Min(dragStart.X, e.X), Math.Min(dragStart.Y, e.Y), Math.Max(dragStart.X, e.X), Math.Max(dragStart.Y, e.Y));
-                preview.Invalidate();
+            else if (resizing)
+            {
+                var p = ToDots(e.Location);
+                float ratio = markImage.Width / (float)markImage.Height;
+                int w = Clamp((int)Math.Max(Math.Abs(p.X - anchor.X), Math.Abs(p.Y - anchor.Y) * ratio), 24, Dots.Width);
+                int h = Math.Max(1, w * markImage.Height / markImage.Width);
+                settings.Mark.Width = w;
+                settings.Mark.X = anchorLeft ? anchor.X : anchor.X - w;
+                settings.Mark.Y = anchorTop ? anchor.Y : anchor.Y - h;
             }
             else
             {
                 var p = ToDots(e.Location);
                 settings.Mark.X = p.X - markOffset.X;
                 settings.Mark.Y = p.Y - markOffset.Y;
-                Redraw();
             }
+            preview.Invalidate(); // hanya lapisan tanda air yang digambar ulang
+            preview.Update();
         }
 
         void PreviewUp(object sender, MouseEventArgs e)
         {
             if (!dragging) return;
-            dragging = false;
-            if (!Selecting) { Store(); return; }
+            bool selectingArea = Selecting;
+            dragging = resizing = false;
+            if (!selectingArea)
+            {
+                if (settings.Mark != null) settings.Places[PlaceKey] = Copy(settings.Mark);
+                Store();
+                return;
+            }
             var shown = Shown();
             var r = RectangleF.Intersect(selection, shown);
             selection = Rectangle.Empty;
             if (r.Width < 20 || r.Height < 20) { preview.Invalidate(); return; }
             cropBox = new RectangleF((r.X - shown.X) / shown.Width, (r.Y - shown.Y) / shown.Height,
                 Math.Min(0.999f, r.Width / shown.Width), Math.Min(0.999f, r.Height / shown.Height));
+            StoreCrop();
             Redraw();
+        }
+
+        /// Tanda air berbintik seperti hasil cetak; dibuat ulang hanya bila ukuran atau opasitas berubah.
+        Bitmap Dithered(Size s)
+        {
+            string key = settings.Mark.File + "|" + s.Width + "x" + s.Height + "|" + settings.Opacity;
+            if (key == ditherKey && dithered != null) return dithered;
+            using var scaled = new Bitmap(markImage, s.Width, s.Height);
+            var px = Pixels(scaled);
+            for (int n = 0; n < px.Length; n++)
+            {
+                int c = px[n], x = n % s.Width, y = n / s.Width;
+                int lum = ((c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114) / 1000;
+                px[n] = (c >> 24 & 255) > 127 && lum < 200 && Bayer[(y & 3) * 4 + (x & 3)] < settings.Opacity
+                    ? unchecked((int)0xFF000000) : 0;
+            }
+            dithered?.Dispose();
+            ditherKey = key;
+            return dithered = FromPixels(px, s.Width, s.Height);
         }
 
         void PreviewPaint(object sender, PaintEventArgs e)
         {
-            if (selection.Width > 0) using (var pen = new Pen(Accent, 3)) e.Graphics.DrawRectangle(pen, selection);
+            if (view == null) return;
+            var g = e.Graphics;
+            var r = Shown();
+            if (cache == null || cache.Width != (int)r.Width || cache.Height != (int)r.Height)
+            {
+                cache?.Dispose();
+                cache = new Bitmap(Math.Max(1, (int)r.Width), Math.Max(1, (int)r.Height), PixelFormat.Format32bppPArgb);
+                using var c = Graphics.FromImage(cache);
+                c.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                c.DrawImage(view, 0, 0, cache.Width, cache.Height);
+            }
+            g.DrawImageUnscaled(cache, (int)r.X, (int)r.Y);
+            if (HasMark)
+            {
+                var box = MarkOnScreen();
+                g.InterpolationMode = InterpolationMode.Bilinear;
+                g.SetClip(r);
+                g.DrawImage(Dithered(MarkArea().Size), box);
+                g.ResetClip();
+                if (selected)
+                {
+                    using var pen = new Pen(Color.Blue, 1.5f) { DashStyle = DashStyle.Dash };
+                    g.DrawRectangle(pen, box.X, box.Y, box.Width, box.Height);
+                    for (int n = 0; n < 4; n++)
+                        g.FillRectangle(Brushes.Blue, (n % 2 == 0 ? box.Left : box.Right) - 5, (n < 2 ? box.Top : box.Bottom) - 5, 10, 10);
+                }
+            }
+            if (selection.Width > 0) using (var pen = new Pen(Accent, 3)) g.DrawRectangle(pen, selection);
         }
 
         // ---------- tanda air ----------
@@ -552,14 +798,27 @@ namespace LabelQu
             markImage = new Bitmap(source);
         }
 
+        /// Memakai letak yang pernah diatur untuk kertas ini, atau menjaga tanda air tetap di dalam kertas.
+        void FitMark()
+        {
+            if (settings.Mark == null || markImage == null) return;
+            if (settings.Places.TryGetValue(PlaceKey, out var saved)) { settings.Mark = Copy(saved); return; }
+            var m = settings.Mark;
+            m.Width = Math.Min(m.Width, Dots.Width);
+            m.X = Clamp(m.X, 0, Dots.Width - m.Width);
+            m.Y = Clamp(m.Y, 0, Math.Max(0, Dots.Height - m.Width * markImage.Height / markImage.Width));
+        }
+
         void UseMark()
         {
-            if (marks.SelectedIndex <= 0) { settings.Mark = null; LoadMark(null); }
+            if (marks.SelectedIndex <= 0) { settings.Mark = null; LoadMark(null); selected = false; }
             else
             {
                 LoadMark(marks.Text);
-                int w = Dots.Width * markSize.Value / 100;
+                int w = Dots.Width * 7 / 10;
                 settings.Mark = new Mark { File = marks.Text, Width = w, X = (Dots.Width - w) / 2, Y = Math.Max(0, Dots.Height - w * markImage.Height / markImage.Width - 16) };
+                FitMark();
+                selected = true;
             }
             Store();
             Redraw();
@@ -593,23 +852,39 @@ namespace LabelQu
             Redraw();
         }
 
+        /// Uji mandiri: pasang tanda air lalu tarik sudut kanan bawahnya dengan tetikus tiruan.
+        public void DemoMark(string png)
+        {
+            System.IO.File.Copy(png, Path.Combine(Library, "uji.png"), true);
+            settings.Mark = null;
+            ListMarks();
+            marks.SelectedIndex = marks.Items.IndexOf("uji.png");
+            int before = settings.Mark.Width;
+            var box = MarkOnScreen();
+            var corner = new Point((int)box.Right, (int)box.Bottom);
+            PreviewDown(preview, new MouseEventArgs(MouseButtons.Left, 1, corner.X, corner.Y, 0));
+            PreviewMove(preview, new MouseEventArgs(MouseButtons.Left, 0, corner.X - 60, corner.Y - 30, 0));
+            PreviewUp(preview, new MouseEventArgs(MouseButtons.Left, 1, corner.X - 60, corner.Y - 30, 0));
+            if (settings.Mark.Width >= before) throw new Exception("Tarik sudut tidak mengubah ukuran");
+        }
+
         // ---------- cetak ----------
 
         void TestPrint()
         {
             if (busy) return;
-            if (printer.Text.Length == 0) { MessageBox.Show(this, "Belum ada printer terpasang di Windows."); return; }
+            if (PrinterName.Length == 0) { MessageBox.Show(this, "Belum ada printer terpasang di Windows."); return; }
             using var b = new Bitmap(400, 240);
             using (var g = Graphics.FromImage(b))
             {
                 g.Clear(Color.White);
                 using var font = new Font("Segoe UI", 36, GraphicsUnit.Pixel);
-                g.DrawString("LabelQu " + language.Text, font, Brushes.Black, 24, 40);
+                g.DrawString("LabelQu " + LanguageName, font, Brushes.Black, 24, 40);
                 g.FillRectangle(Brushes.Black, 24, 130, 352, 60);
             }
             try
             {
-                using var raw_ = new RawPrinter(printer.Text);
+                using var raw_ = new RawPrinter(PrinterName);
                 var test = Pixels(b);
                 if (settings.Direction == 1) Array.Reverse(test);
                 raw_.Write(Tspl.Job(language.SelectedIndex, test, 400, 240, 50, 30, settings.Paper, 1));
@@ -622,7 +897,7 @@ namespace LabelQu
         {
             if (busy) return;
             if (raw == null) { MessageBox.Show(this, "Buka PDF atau gambar dulu."); return; }
-            if (printer.Text.Length == 0) { MessageBox.Show(this, "Belum ada printer terpasang di Windows."); return; }
+            if (PrinterName.Length == 0) { MessageBox.Show(this, "Belum ada printer terpasang di Windows."); return; }
             int[] chosen;
             try { chosen = Pages.Parse(range.Text, pages); }
             catch (FormatException) { MessageBox.Show(this, "Isi halaman antara 1 dan " + pages + "."); return; }
@@ -631,7 +906,7 @@ namespace LabelQu
             foreach (Control c in Controls) c.Enabled = false; // pengaturan tidak boleh berubah saat mencetak
             try
             {
-                using var target = new RawPrinter(printer.Text);
+                using var target = new RawPrinter(PrinterName);
                 for (int n = 0; n < chosen.Length; n++)
                 {
                     Text = "LabelQu - mengirim halaman " + (n + 1) + " dari " + chosen.Length;
