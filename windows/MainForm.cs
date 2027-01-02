@@ -244,7 +244,7 @@ namespace LabelQu
                     OpenButton("Buka gambar", false, async (_, _) => await Browse("Gambar|*.png;*.jpg;*.jpeg;*.bmp"))),
                 fileName, setting,
                 Caption("Ukuran kertas (mm): pilihan, lebar, tinggi"), size, Row(widthBox, heightBox),
-                Caption("Jenis kertas"), paper, Caption("Potong"), Row(cropNone, cropAuto, cropManual),
+                Caption("Potong"), Row(cropNone, cropAuto, cropManual),
                 Caption("Kejelasan"), clarity, Caption("Tulisan abu-abu (mis. COD)"), shade, Caption("Kejelasan bayangan"), shadeLevel,
                 Caption("Tanda Air Saya (klik logonya, seret untuk memindah, tarik sudut untuk ukuran)"), marks,
                 Row(Command("+ Gambar baru...", (_, _) => AddMark()), Command("Hapus tersimpan", (_, _) => DeleteMark())),
@@ -406,14 +406,14 @@ namespace LabelQu
             var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(12) };
             var ok = new Button { Text = "OK", Width = 300, Height = 40, DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
             panel.Controls.AddRange(new Control[] {
-                Caption("Printer"), printer, Caption("Bahasa printer"), language,
+                Caption("Printer"), printer, Caption("Bahasa printer"), language, Caption("Jenis kertas"), paper,
                 Caption("Orientasi kertas"), Row(portrait, landscape), Caption("Arah cetak"), Row(first, second),
                 Command("Cetak tes", (_, _) => TestPrint(), 300),
                 Caption("Cetak langsung dari browser (mis. Shopee): pilih printer LabelQu di jendela cetak Chrome."),
                 Command("Pasang printer LabelQu", (_, _) => EnableBrowser(), 300), ok });
             settingsWindow = new Form
             {
-                Text = "Setting", Font = Font, Icon = Icon, ClientSize = new Size(348, 590), AcceptButton = ok,
+                Text = "Setting", Font = Font, Icon = Icon, ClientSize = new Size(348, 650), AcceptButton = ok,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
                 ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent,
                 AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi
