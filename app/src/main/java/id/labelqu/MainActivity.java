@@ -18,6 +18,7 @@ import android.util.Base64;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -723,7 +724,7 @@ public class MainActivity extends Activity {
         if (pages > 1) {
             body.addView(heading("Halaman yang dicetak"));
             body.addView(button(pageRange.isEmpty() ? "Semua (1-" + pages + ")" : pageRange,
-                    v -> ask("Contoh: 1-5 atau 1-3,7 (kosong = semua)", pageRange, s -> {
+                    v -> askRange(pages, s -> {
                         try {
                             int[] chosen = Pages.parse(s, pages);
                             pageRange = s.trim();
@@ -751,6 +752,34 @@ public class MainActivity extends Activity {
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         page.addView(primary("Mulai mencetak", v -> startPrint(view, pages)));
         setContentView(page);
+    }
+
+    private void askRange(int pages, Answer answer) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setText(pageRange);
+        input.selectAll();
+        TextView total = text("", 16, ACCENT, true);
+        total.setPadding(dp(4), dp(8), 0, 0);
+        Runnable count = () -> {
+            String n;
+            try { n = String.valueOf(Pages.parse(input.getText().toString(), pages).length); }
+            catch (IllegalArgumentException e) { n = "-"; } // belum selesai diketik atau di luar batas
+            total.setText("Total Hal : " + n);
+        };
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) { count.run(); }
+        });
+        count.run();
+        LinearLayout box = column();
+        box.setPadding(dp(20), 0, dp(20), 0);
+        box.addView(input);
+        box.addView(total);
+        new AlertDialog.Builder(this).setTitle("Contoh: 1-5 atau 1-3,7 (kosong = semua)").setView(box)
+                .setPositiveButton("OK", (d, w) -> answer.ok(input.getText().toString()))
+                .setNegativeButton("Batal", null).show();
     }
 
     private LabelView.Item pageItem(int page) throws IOException {
@@ -1050,6 +1079,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
+        cancelled = false;
         AtomicBoolean stop = new AtomicBoolean();
         AlertDialog progress = new AlertDialog.Builder(this).setTitle("Mengirim resi ke printer")
                 .setMessage("Menyiapkan... Boleh pindah aplikasi atau matikan layar.").setCancelable(false)
@@ -1057,6 +1087,8 @@ public class MainActivity extends Activity {
         Button close = progress.getButton(AlertDialog.BUTTON_NEGATIVE);
         close.setOnClickListener(v -> { // dipasang ulang agar kotak tidak langsung tertutup
             stop.set(true);
+            cancelled = true;
+            if (useBluetooth()) closeSocket(); // membebaskan kiriman yang sedang tertahan
             close.setEnabled(false);
             progress.setMessage("Membatalkan...");
         });
@@ -1077,13 +1109,14 @@ public class MainActivity extends Activity {
             } catch (InterruptedException | RejectedExecutionException ignored) { } // cetak dibatalkan
         }).start();
 
+        Handler ui = new Handler(Looper.getMainLooper());
         UsbDevice device = usb;
         BluetoothAdapter bt = adapter;
         new Thread(() -> {
             long start = SystemClock.elapsedRealtime(), waiting = 0, sending = 0;
             int done = 0, bytes = 0;
             String result, title;
-            try (Sink sink = bt != null ? bluetoothSink(bt, address) : usbSink(device)) {
+            try (Sink sink = bt != null ? bluetoothSink(bt, address) : usbSink(device, stop)) {
                 while (done < pages && !stop.get()) {
                     long t = SystemClock.elapsedRealtime();
                     Future<byte[]> next = ready.poll(200, TimeUnit.MILLISECONDS);
@@ -1094,7 +1127,16 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> { if (!stop.get()) progress.setMessage(message); });
                     PrintService.progress(app, message);
                     t = SystemClock.elapsedRealtime();
-                    sink.write(data);
+                    Runnable notice = () -> { // printer menahan data: kertas habis, tutup terbuka, atau jeda
+                        if (stop.get() || !progress.isShowing()) return;
+                        String wait = message + "\nMenunggu printer siap. Pasang kertas atau tutup printer.";
+                        progress.setMessage(wait);
+                        PrintService.progress(app, "Menunggu printer siap");
+                    };
+                    ui.postDelayed(notice, 8000);
+                    try { sink.write(data); }
+                    finally { ui.removeCallbacks(notice); }
+                    runOnUiThread(() -> { if (!stop.get()) progress.setMessage(message); });
                     sending += SystemClock.elapsedRealtime() - t;
                     bytes += data.length;
                     done++;
@@ -1104,8 +1146,8 @@ public class MainActivity extends Activity {
                         (SystemClock.elapsedRealtime() - start) / 1000f, waiting / 1000f, sending / 1000f);
             } catch (IOException | InterruptedException | ExecutionException e) {
                 closeSocket();
-                title = "Gagal";
-                result = "Gagal setelah " + done + " halaman: " + e.getMessage();
+                title = cancelled ? "Dibatalkan" : "Gagal";
+                result = (cancelled ? "Dibatalkan setelah " : "Gagal setelah ") + done + " halaman" + (cancelled ? "" : ": " + e.getMessage());
             } finally {
                 stop.set(true);
                 printing.set(false);
@@ -1126,7 +1168,7 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private Sink usbSink(UsbDevice d) throws IOException {
+    private Sink usbSink(UsbDevice d, AtomicBoolean stop) throws IOException {
         UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
         UsbInterface face = printerInterface(d);
         UsbEndpoint found = null;
@@ -1146,10 +1188,34 @@ public class MainActivity extends Activity {
             @Override public void write(byte[] data) throws IOException {
                 int sent = 0;
                 while (sent < data.length) {
-                    int n = c.bulkTransfer(out, data, sent, Math.min(16384, data.length - sent), 30000);
-                    if (n <= 0) throw new IOException("Pengiriman USB gagal");
+                    int size = Math.min(16384, data.length - sent);
+                    int n = Build.VERSION.SDK_INT >= 26 ? queued(data, sent, size)
+                            : c.bulkTransfer(out, data, sent, size, 0); // 0 = tunggu tanpa batas
+                    if (n <= 0) throw new IOException("Pengiriman USB terputus. Cek kabel dan daya printer.");
                     sent += n;
                 }
+            }
+            /** Potongan tetap antre selama printer menunggu, jadi tidak ada data hilang atau dobel. */
+            @android.annotation.TargetApi(26)
+            private int queued(byte[] data, int from, int size) throws IOException {
+                UsbRequest request = new UsbRequest();
+                if (!request.initialize(c, out)) return -1;
+                try {
+                    ByteBuffer buffer = ByteBuffer.allocateDirect(size);
+                    buffer.put(data, from, size);
+                    buffer.flip();
+                    if (!request.queue(buffer)) return -1;
+                    while (true) {
+                        try { return c.requestWait(500) == request ? buffer.position() : -1; }
+                        catch (TimeoutException waiting) {
+                            if (!stop.get()) continue;
+                            request.cancel();
+                            try { c.requestWait(1000); }
+                            catch (TimeoutException ignored) { } // sambungan segera ditutup
+                            throw new IOException("Dibatalkan");
+                        }
+                    }
+                } finally { request.close(); }
             }
             @Override public void close() {
                 SystemClock.sleep(300);
@@ -1180,6 +1246,8 @@ public class MainActivity extends Activity {
         socket = null;
     }
 
+    private volatile boolean cancelled;
+
     private Sink bluetoothSink(BluetoothAdapter a, String address) throws IOException {
         connect(a, address);
         return new Sink() {
@@ -1187,7 +1255,7 @@ public class MainActivity extends Activity {
             @Override public void write(byte[] data) throws IOException {
                 try { send(connect(a, address), data); }
                 catch (IOException e) {
-                    if (!first) throw e;
+                    if (!first || !printing.get() || cancelled) throw e;
                     closeSocket(); // sambungan lama sudah putus: sambungkan ulang sekali
                     send(connect(a, address), data);
                 }
