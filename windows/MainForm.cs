@@ -39,6 +39,7 @@ namespace LabelQu
         public bool Landscape { get; set; }
         public int Direction { get; set; }
         public int Crop { get; set; }
+        public bool Browser { get; set; }
         public float CropX { get; set; }
         public float CropY { get; set; }
         public float CropW { get; set; } = 1;
@@ -87,6 +88,11 @@ namespace LabelQu
         readonly RadioButton cropNone = CropButton("Tidak", 0), cropAuto = CropButton("Otomatis", 1), cropManual = CropButton("Manual", 2);
         readonly Button setting = new() { Width = 300, Height = 40 };
         Form settingsWindow;
+        readonly NotifyIcon tray = new();
+        readonly Timer inbox = new() { Interval = 700 };
+        string incoming;
+        bool quitting;
+        int renderSide = 1920;
         string PrinterName => printer.SelectedItem?.ToString() ?? "";
         string LanguageName => language.SelectedItem?.ToString() ?? "TSPL";
         readonly NumericUpDown widthBox = Number(10, 104), heightBox = Number(10, 300), copies = Number(1, 999);
@@ -248,7 +254,8 @@ namespace LabelQu
                 Caption("Halaman (mis. 1-5,8; kosong = semua)"), range,
                 Row(Caption("Salinan"), copies), print, status });
 
-            foreach (string p in PrinterSettings.InstalledPrinters) printer.Items.Add(p);
+            foreach (string p in PrinterSettings.InstalledPrinters)
+                if (p != Bridge.PrinterName) printer.Items.Add(p); // printer penerima, bukan printer cetak
             if (printer.Items.Contains(settings.Printer)) printer.SelectedItem = settings.Printer;
             else if (printer.Items.Count > 0) printer.SelectedIndex = 0;
             ShowLanguage();
@@ -301,7 +308,22 @@ namespace LabelQu
             preview.MouseMove += PreviewMove;
             preview.MouseUp += PreviewUp;
             preview.Paint += PreviewPaint;
-            FormClosing += (_, _) => Store();
+            tray.Icon = Icon;
+            tray.Text = "LabelQu";
+            tray.ContextMenuStrip = new ContextMenuStrip();
+            tray.ContextMenuStrip.Items.Add("Buka LabelQu", null, (_, _) => Restore());
+            tray.ContextMenuStrip.Items.Add("Keluar", null, (_, _) => { quitting = true; Close(); });
+            tray.DoubleClick += (_, _) => Restore();
+            tray.Visible = settings.Browser;
+            inbox.Tick += async (_, _) => await Receive();
+            inbox.Enabled = settings.Browser;
+            FormClosing += (_, e) =>
+            {
+                Store();
+                // Tombol X hanya menyembunyikan, agar tetap siap menerima cetakan dari browser.
+                if (settings.Browser && !quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            };
+            FormClosed += (_, _) => tray.Dispose();
         }
 
         // ---------- pengaturan ----------
@@ -386,10 +408,12 @@ namespace LabelQu
             panel.Controls.AddRange(new Control[] {
                 Caption("Printer"), printer, Caption("Bahasa printer"), language,
                 Caption("Orientasi kertas"), Row(portrait, landscape), Caption("Arah cetak"), Row(first, second),
-                Command("Cetak tes", (_, _) => TestPrint(), 300), ok });
+                Command("Cetak tes", (_, _) => TestPrint(), 300),
+                Caption("Cetak langsung dari browser (mis. Shopee): pilih printer LabelQu di jendela cetak Chrome."),
+                Command("Pasang printer LabelQu", (_, _) => EnableBrowser(), 300), ok });
             settingsWindow = new Form
             {
-                Text = "Setting", Font = Font, Icon = Icon, ClientSize = new Size(348, 500), AcceptButton = ok,
+                Text = "Setting", Font = Font, Icon = Icon, ClientSize = new Size(348, 590), AcceptButton = ok,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
                 ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent,
                 AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi
@@ -429,6 +453,50 @@ namespace LabelQu
             Store();
         }
 
+        // ---------- cetak dari browser ----------
+
+        public void Restore()
+        {
+            Show();
+            ShowInTaskbar = true;
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            TopMost = true;
+            TopMost = false;
+            Activate();
+        }
+
+        void EnableBrowser()
+        {
+            if (!Bridge.Install())
+            {
+                MessageBox.Show(this, "Printer LabelQu belum terpasang. Klik Yes saat Windows meminta izin, lalu coba lagi.", "LabelQu");
+                return;
+            }
+            AcceptBrowser();
+            MessageBox.Show(this, "Printer LabelQu terpasang.\nDi jendela cetak Chrome, pilih tujuan \"LabelQu\" lalu klik Print.", "LabelQu");
+        }
+
+        public void AcceptBrowser()
+        {
+            settings.Browser = true;
+            Store();
+            Bridge.StartWithWindows(Application.ExecutablePath);
+            tray.Visible = true;
+            inbox.Enabled = true;
+        }
+
+        public string CurrentFile => docPath;
+
+        async Task Receive()
+        {
+            incoming = Bridge.Take(home) ?? incoming;
+            if (incoming == null || busy) return;
+            string path = incoming;
+            incoming = null;
+            Restore();
+            await Open(path, true);
+        }
+
         // ---------- berkas ----------
 
         async Task Browse(string filter)
@@ -437,7 +505,7 @@ namespace LabelQu
             if (d.ShowDialog(this) == DialogResult.OK) await Open(d.FileName);
         }
 
-        public async Task Open(string path)
+        public async Task Open(string path, bool fromBrowser = false)
         {
             if (busy) return;
             try
@@ -459,8 +527,13 @@ namespace LabelQu
                 docPath = path;
                 page = 0;
                 range.Text = "";
+                renderSide = fromBrowser ? 3000 : 1920; // halaman dari browser sering lebih besar dari resinya
+                cropMode = Clamp(settings.Crop, 0, 2);
+                cropBox = new RectangleF(settings.CropX, settings.CropY, settings.CropW, settings.CropH);
+                if (fromBrowser && cropMode == 0) cropMode = 1; // buang tepi putih tanpa mengubah setelan tersimpan
+                ShowCrop();
                 raw = await Page(0);
-                fileName.Text = Path.GetFileName(path) + " (" + pages + " halaman)";
+                fileName.Text = (fromBrowser ? "Dari browser" : Path.GetFileName(path)) + " (" + pages + " halaman)";
                 Redraw();
             }
             catch (Exception e) { MessageBox.Show(this, "Gagal membuka berkas: " + e.Message); }
@@ -470,7 +543,7 @@ namespace LabelQu
         {
             if (pdf == null) return image;
             using var p = pdf.GetPage((uint)index);
-            double f = 1920 / Math.Max(p.Size.Width, p.Size.Height);
+            double f = renderSide / Math.Max(p.Size.Width, p.Size.Height);
             using var stream = new InMemoryRandomAccessStream();
             await p.RenderToStreamAsync(stream, new PdfPageRenderOptions
             {

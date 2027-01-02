@@ -27,3 +27,6 @@ Name: "{autodesktop}\LabelQu"; Filename: "{app}\LabelQu.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\LabelQu.exe"; Description: "Jalankan LabelQu"; Flags: nowait postinstall skipifsilent
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "LabelQu"; ValueType: none; Flags: dontcreatekey uninsdeletevalue

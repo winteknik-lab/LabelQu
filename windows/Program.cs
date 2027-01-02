@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -16,12 +17,39 @@ namespace LabelQu
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 2 && args[0] == "--selftest") return SelfTest(args[1]);
+            bool hidden = args.Length == 1 && args[0] == "--tray";
+            string file = args.Length == 1 && !hidden ? Path.GetFullPath(args[0]) : null;
+            string handoff = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LabelQu", "buka.txt");
+            using var single = new Mutex(true, "LabelQu.Tunggal", out bool first);
+            using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "LabelQu.Tampilkan");
+            if (!first) // sudah berjalan (mungkin tersembunyi): tampilkan yang itu
+            {
+                if (file != null) File.WriteAllText(handoff, file);
+                if (!hidden) signal.Set();
+                return 0;
+            }
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += (_, e) => Report(e.Exception);
             try
             {
                 var form = new MainForm();
-                if (args.Length == 1) form.Shown += async (_, _) => await form.Open(args[0]);
+                if (hidden) { form.WindowState = FormWindowState.Minimized; form.ShowInTaskbar = false; }
+                form.Shown += async (_, _) =>
+                {
+                    if (hidden) form.Hide();
+                    var watch = new System.Windows.Forms.Timer { Interval = 300 };
+                    watch.Tick += async (_, _) =>
+                    {
+                        if (!signal.WaitOne(0)) return;
+                        form.Restore();
+                        if (!File.Exists(handoff)) return;
+                        string next = File.ReadAllText(handoff);
+                        File.Delete(handoff);
+                        await form.Open(next);
+                    };
+                    watch.Start();
+                    if (file != null) await form.Open(file);
+                };
                 Application.Run(form);
                 return 0;
             }
@@ -96,9 +124,30 @@ namespace LabelQu
                         window.DrawToBitmap(third, new Rectangle(0, 0, window.Width, window.Height));
                         third.Save(Path.Combine(folder, "setting.png"));
                         window.Close();
+                        if (!Bridge.Install()) throw new Exception("Printer LabelQu gagal dipasang");
+                        form.AcceptBrowser();
+                        using (var doc = new System.Drawing.Printing.PrintDocument())
+                        using (var font = new Font("Segoe UI", 20))
+                        {
+                            doc.PrinterSettings.PrinterName = Bridge.PrinterName;
+                            doc.PrintController = new System.Drawing.Printing.StandardPrintController();
+                            doc.PrintPage += (_, page) =>
+                            {
+                                page.Graphics.DrawRectangle(Pens.Black, 60, 60, 300, 360);
+                                page.Graphics.DrawString("RESI DARI BROWSER", font, Brushes.Black, 70, 80);
+                            };
+                            doc.Print();
+                        }
+                        for (int n = 0; n < 60 && !(form.CurrentFile ?? "").Contains("resi-"); n++) await Task.Delay(500);
+                        if (!(form.CurrentFile ?? "").Contains("resi-")) throw new Exception("Cetakan ke printer LabelQu tidak diterima");
+                        await Task.Delay(1000);
+                        using var fourth = new Bitmap(form.Width, form.Height);
+                        form.DrawToBitmap(fourth, new Rectangle(0, 0, form.Width, form.Height));
+                        fourth.Save(Path.Combine(folder, "browser.png"));
                     }
                     catch (Exception e) { failure = e; }
-                    form.Close();
+                    form.Dispose();
+                    Application.ExitThread();
                 };
                 Application.Run(form);
                 if (failure != null) throw failure;
